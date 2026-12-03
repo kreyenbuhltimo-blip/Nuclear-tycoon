@@ -1,0 +1,6 @@
+{
+  "name": "Nuclear Reactor Tycoon – Ultimate 3D Edition",
+  "description": "Interactive 3D nuclear power plant management and engineering simulation with manual reactor controls, six authentic reactor types, upgradeable control room instrumentation, dynamic weather and day-night cycles, and meltdown crisis management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
