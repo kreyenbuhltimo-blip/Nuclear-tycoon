@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  activateEmergencyCooling,
   buildReactorOnPad,
   buyGauge,
   buyPlantUpgrade,
   canStartResearch,
   createInitialSimulationState,
   isUpgradeTechLocked,
+  normalizeSimulationState,
   repairReactor,
+  startRebuildStage,
   startResearch,
   stepSimulation,
   updateReactorControls,
@@ -97,7 +100,7 @@ test('research tree costs cash, progresses over simulation time, unlocks BWR and
   assert.equal(state.reactors[1].typeId, 'BWR');
 });
 
-test('disabling cooling at high power causes overheating and meltdown, rebuild preserves unlocks & research', () => {
+test('slower 5-phase meltdown requires sustained failure and 4-stage rebuild restores reactor & preserves unlocks', () => {
   let state = createInitialSimulationState();
   const uid = state.reactors[0].uid;
 
@@ -115,18 +118,121 @@ test('disabling cooling at high power causes overheating and meltdown, rebuild p
     steamValvePct: 0,
   });
 
-  for (let i = 0; i < 160; i++) {
+  // After 8 seconds, reactor should NOT have instantly exploded (slower crisis progression)
+  for (let i = 0; i < 32; i++) {
     state = stepSimulation(state, 0.25);
-    if (state.reactors[0].status === 'melted') break;
+  }
+  assert.notEqual(state.reactors[0].status, 'melted');
+
+  let seenPhases = new Set<number>([state.reactors[0].crisisPhase]);
+  let meltedAtSec = 0;
+  for (let i = 0; i < 320; i++) {
+    state = stepSimulation(state, 0.25);
+    seenPhases.add(state.reactors[0].crisisPhase);
+    if (state.reactors[0].status === 'melted') {
+      meltedAtSec = 8 + (i + 1) * 0.25;
+      break;
+    }
   }
 
   assert.equal(state.reactors[0].status, 'melted');
+  assert.equal(state.reactors[0].crisisPhase, 5);
+  assert.equal(state.reactors[0].destructionLevel, 1);
+  assert.ok(meltedAtSec >= 18, `expected meltdown >= 18s, got ${meltedAtSec}s`);
+  assert.ok(seenPhases.has(3) && seenPhases.has(4), 'should pass through phase 3 and 4');
   assert.ok(state.meltdownCount >= 1);
   assert.equal(state.reactors[0].electricOutputMw, 0);
 
-  state = { ...state, cash: 100000 };
+  // Trigger 4-stage visible reconstruction via repairReactor (auto-chains all 4 stages)
+  state = { ...state, cash: 200000 };
   state = repairReactor(state, uid);
+  assert.equal(state.reactors[0].status, 'melted');
+  assert.equal(state.reactors[0].rebuildStage, 'demolish');
+  assert.equal(state.reactors[0].rebuildActive, true);
+
+  for (let i = 0; i < 200; i++) {
+    state = stepSimulation(state, 0.25);
+    if (state.reactors[0].status === 'offline') break;
+  }
+
   assert.equal(state.reactors[0].status, 'offline');
+  assert.equal(state.reactors[0].destructionLevel, 0);
+  assert.equal(state.reactors[0].rebuildStage, 'none');
   assert.ok(state.unlockedGauges.includes('core_temperature'));
   assert.ok(state.research.completed.includes('tech_hydro_pumps'));
+});
+
+test('minor cooling mistake stabilizes in Phase 2/3 without catastrophe and SCRAM + emergency cooling recovers crisis', () => {
+  let state = createInitialSimulationState();
+  const uid = state.reactors[0].uid;
+
+  // Mild undercooling: should warn in Phase 2/3 without exploding over 40s
+  state = updateReactorControls(state, uid, {
+    powerTargetPct: 72,
+    pumpActive: true,
+    pumpSpeedPct: 48,
+    steamValvePct: 55,
+  });
+  for (let i = 0; i < 160; i++) {
+    state = stepSimulation(state, 0.25);
+  }
+  assert.notEqual(state.reactors[0].status, 'melted');
+  assert.ok(state.reactors[0].crisisPhase <= 3);
+
+  // Escalate to Phase 3/4 via complete pump cut, then avert crisis with SCRAM + Emergency Cooling + Relief
+  state = updateReactorControls(state, uid, { powerTargetPct: 100, pumpActive: false, steamValvePct: 0 });
+  for (let i = 0; i < 85; i++) {
+    state = stepSimulation(state, 0.25);
+    if (state.reactors[0].crisisPhase >= 3) break;
+  }
+  assert.ok(state.reactors[0].crisisPhase >= 3);
+
+  state = activateEmergencyCooling(state, uid);
+  state = updateReactorControls(state, uid, { emergencyReliefActive: true });
+  for (let i = 0; i < 80; i++) {
+    state = stepSimulation(state, 0.25);
+  }
+  assert.notEqual(state.reactors[0].status, 'melted');
+  assert.ok(state.reactors[0].crisisPhase <= 2, `expected crisis averted to phase <=2, got ${state.reactors[0].crisisPhase}`);
+});
+
+test('multi-loop cooling models pump cavitation and normalizeSimulationState preserves destroyed & rebuild state', () => {
+  let state = createInitialSimulationState();
+  const uid = state.reactors[0].uid;
+
+  // High thermal output with very low pump speed causes hot-leg cavitation
+  state = updateReactorControls(state, uid, {
+    powerTargetPct: 95,
+    pumpActive: true,
+    pumpSpeedPct: 18,
+    steamValvePct: 60,
+  });
+  for (let i = 0; i < 45; i++) {
+    state = stepSimulation(state, 0.25);
+  }
+  assert.ok(state.reactors[0].pumpCavitationPct > 15, 'cavitation should build up under high temp & low pump speed');
+  assert.ok(state.reactors[0].condenserTempC > 30);
+  assert.ok(state.reactors[0].coolingEfficiencyPct < 75);
+
+  // Simulate saving and reloading a melted reactor midway through debris clearance
+  const ruinedSave = {
+    ...state,
+    reactors: [
+      {
+        ...state.reactors[0],
+        status: 'melted' as const,
+        crisisPhase: 5 as const,
+        destructionLevel: 1,
+        rebuildStage: 'clear_debris' as const,
+        rebuildProgressPct: 45,
+        debrisClearedPct: 45,
+      },
+    ],
+  };
+  const hydrated = normalizeSimulationState(JSON.parse(JSON.stringify(ruinedSave)));
+  assert.equal(hydrated.reactors[0].status, 'melted');
+  assert.equal(hydrated.reactors[0].destructionLevel, 1);
+  assert.equal(hydrated.reactors[0].rebuildStage, 'clear_debris');
+  assert.equal(hydrated.reactors[0].debrisClearedPct, 45);
+  assert.ok(startRebuildStage(hydrated, uid, false).reactors[0].rebuildActive);
 });

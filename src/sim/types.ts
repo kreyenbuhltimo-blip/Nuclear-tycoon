@@ -23,6 +23,23 @@ export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type ReactorStatus = 'offline' | 'running' | 'warning' | 'critical' | 'scram' | 'melted';
 
+export type CrisisPhase = 1 | 2 | 3 | 4 | 5;
+
+export type CoolingState =
+  | 'offline'
+  | 'optimal'
+  | 'strained'
+  | 'cavitation'
+  | 'degraded'
+  | 'critical_loss';
+
+export type RebuildStage =
+  | 'none'
+  | 'demolish'
+  | 'clear_debris'
+  | 'structure'
+  | 'machinery';
+
 export type ResearchBranch = 'reactor' | 'cooling' | 'energy' | 'automation';
 
 export type ResearchTechId =
@@ -131,6 +148,7 @@ export interface ReactorInstance {
   generatorEngaged: boolean;
   scramActive: boolean;
   autoControlEnabled: boolean; // Only usable if autoCoolant/autoScram bought
+  emergencyReliefActive: boolean; // Opens safety relief valves to vent excess pressure
 
   // Live physical simulation variables
   actualThermalPct: number; // 0..125
@@ -145,11 +163,38 @@ export interface ReactorInstance {
   electricOutputMw: number;
   stabilityPct: number; // 0..100
   maintenanceHealthPct: number; // 0..100
-  meltdownTimerSec: number; // Counts up when critical -> meltdown
+  meltdownTimerSec: number; // Legacy monotonic crisis accumulator (kept in sync with crisisProgress)
   status: ReactorStatus;
   upgradeLevel: number; // 1..3 per-reactor core upgrade
   historyTemp: number[]; // Recent telemetry for CRT / HUD sparklines
   historyOutput: number[];
+
+  // Multi-loop cooling diagnostics
+  coolingState: CoolingState;
+  primaryLoopFlowKgS: number;
+  primaryLoopTempC: number;
+  secondaryLoopPressureBar: number;
+  condenserTempC: number;
+  tertiaryTowerLoadPct: number;
+  reservoirIntakeTempC: number;
+  pumpCavitationPct: number;
+  coolingFaultMessage: string | null;
+
+  // 5-stage progressive crisis model
+  crisisPhase: CrisisPhase;
+  crisisProgress: number; // 0..1 (Phase 1 <0.08, Phase 2 <0.30, Phase 3 <0.62, Phase 4 <1.0, Phase 5 = 1.0)
+  crisisEtaSec: number; // Estimated seconds until Phase 5 if unmitigated
+  crisisCause: string | null;
+  emergencyCoolantSec: number; // Active emergency boron/ECC injection remaining
+  emergencyCoolantCooldownSec: number;
+
+  // Permanent building destruction & staged visible reconstruction
+  destructionLevel: number; // 0 = intact, 0.25..0.55 = Phase 3/4 heat damage, 1.0 = collapsed
+  rebuildStage: RebuildStage;
+  rebuildProgressPct: number; // 0..100 within current rebuild stage
+  rebuildActive: boolean;
+  rebuildAutoChain: boolean;
+  debrisClearedPct: number; // 0..100 (progressively clears debris piles during clear_debris)
 }
 
 export interface PlantEvent {

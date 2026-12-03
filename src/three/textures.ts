@@ -15,7 +15,13 @@ import {
   UPGRADE_SPECS,
   getUpgradeCost,
 } from '../sim/catalog';
-import { isGaugeTechLocked, isUpgradeTechLocked } from '../sim/engine';
+import {
+  CRISIS_PHASE_INFO,
+  REBUILD_STAGE_META,
+  getRebuildStageCost,
+  isGaugeTechLocked,
+  isUpgradeTechLocked,
+} from '../sim/engine';
 
 export interface ProceduralTextureSet {
   concreteMap: THREE.CanvasTexture;
@@ -455,48 +461,72 @@ export function drawControlMonitorScreen(
       ctx.fillRect(bx, h - 22 - bh, bw, bh);
     }
   } else if (screenIndex === 2) {
-    // P&ID Loop Schematic
-    ctx.strokeStyle = '#38bdf8';
+    // P&ID Multi-Loop Cooling Schematic
+    ctx.strokeStyle =
+      reactor.coolingState === 'critical_loss'
+        ? '#ef4444'
+        : reactor.coolingState === 'cavitation' || reactor.coolingState === 'degraded'
+        ? '#f59e0b'
+        : '#38bdf8';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(130, 100);
-    ctx.lineTo(175, 100);
-    ctx.moveTo(295, 100);
-    ctx.lineTo(340, 100);
+    ctx.moveTo(130, 92);
+    ctx.lineTo(175, 92);
+    ctx.moveTo(295, 92);
+    ctx.lineTo(340, 92);
     ctx.stroke();
 
     ctx.strokeStyle = '#f59e0b';
-    ctx.strokeRect(20, 66, 110, 68);
+    ctx.strokeRect(20, 58, 110, 66);
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 14px monospace';
-    ctx.fillText('REAKTOR', 42, 92);
-    ctx.fillText(`${reactor.thermalMw} MWth`, 34, 116);
+    ctx.fillText('PRIMÄR', 44, 82);
+    ctx.fillText(`${Math.round(reactor.primaryLoopTempC)} °C`, 38, 108);
 
     ctx.strokeStyle = reactor.pumpActive ? '#22c55e' : '#ef4444';
-    ctx.strokeRect(175, 66, 120, 68);
-    ctx.fillText('PUMPE', 212, 92);
-    ctx.fillText(has('coolant_flow') ? `${reactor.coolantFlowKgS} kg/s` : reactor.pumpActive ? 'EIN' : 'AUS', 190, 116);
+    ctx.strokeRect(175, 58, 120, 66);
+    ctx.fillText('PUMPEN', 208, 82);
+    ctx.fillText(
+      has('coolant_flow') ? `${reactor.primaryLoopFlowKgS} kg/s` : reactor.pumpActive ? 'EIN' : 'AUS',
+      188,
+      108
+    );
 
-    ctx.strokeStyle = reactor.turbineEngaged ? '#38bdf8' : '#64748b';
-    ctx.strokeRect(340, 66, 140, 68);
-    ctx.fillText('TURBINE', 376, 92);
-    ctx.fillText(`${Math.round(reactor.turbineRpm)} RPM`, 366, 116);
+    ctx.strokeStyle = reactor.tertiaryTowerLoadPct > 88 ? '#f59e0b' : '#2dd4bf';
+    ctx.strokeRect(340, 58, 148, 66);
+    ctx.fillText('TERTIÄR/TURM', 358, 82);
+    ctx.fillText(`LAST ${reactor.tertiaryTowerLoadPct}%`, 372, 108);
 
     ctx.fillStyle = has('steam_pressure') ? '#eab308' : '#475569';
-    ctx.font = 'bold 17px monospace';
+    ctx.font = 'bold 16px monospace';
     ctx.fillText(
-      has('steam_pressure') ? `DAMPFDRUCK: ${reactor.steamPressureBar.toFixed(1)} bar` : 'DRUCK: GESPERRT',
+      has('steam_pressure')
+        ? `SEKUNDÄR: ${reactor.secondaryLoopPressureBar.toFixed(1)} bar · KOND: ${reactor.condenserTempC}°C`
+        : 'SEKUNDÄRDRUCK: GESPERRT',
       20,
-      174
+      160
     );
-    ctx.fillStyle = has('cooling_efficiency') ? '#38bdf8' : '#475569';
+    ctx.fillStyle =
+      reactor.pumpCavitationPct >= 25
+        ? '#f59e0b'
+        : has('cooling_efficiency')
+        ? '#38bdf8'
+        : '#475569';
     ctx.fillText(
-      has('cooling_efficiency') ? `KÜHLEFFIZIENZ: ${reactor.coolingEfficiencyPct}%` : 'KÜHLEFFIZIENZ: GESPERRT',
+      reactor.pumpCavitationPct >= 25
+        ? `KAVITATION: ${reactor.pumpCavitationPct}% · KÜHLUNG: ${reactor.coolingEfficiencyPct}%`
+        : has('cooling_efficiency')
+        ? `KÜHLZUSTAND: ${reactor.coolingState.toUpperCase()} (${reactor.coolingEfficiencyPct}%)`
+        : 'KÜHLEFFIZIENZ: GESPERRT',
       20,
-      204
+      192
     );
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(`DAMPFVENTIL: ${Math.round(reactor.steamValvePct)}%   PUMPE: ${Math.round(reactor.pumpSpeedPct)}%`, 20, 234);
+    ctx.fillText(
+      `FLUSS: ${Math.round(reactor.reservoirIntakeTempC)}°C · VENTIL ${Math.round(reactor.steamValvePct)}% · PUMPE ${Math.round(reactor.pumpSpeedPct)}%`,
+      20,
+      224
+    );
   } else if (screenIndex === 3) {
     // Turbine, Generator & Grid Economics
     ctx.fillStyle = '#38bdf8';
@@ -527,50 +557,62 @@ export function drawControlMonitorScreen(
       218
     );
   } else {
-    // Alarms & Maintenance & Active Research
+    // 5-Stage Crisis Protocol & Active Rebuild
+    const phaseInfo = CRISIS_PHASE_INFO[reactor.crisisPhase];
     const statusCol =
-      reactor.status === 'melted' || reactor.status === 'critical'
+      reactor.crisisPhase >= 4
         ? '#ef4444'
-        : reactor.status === 'warning'
+        : reactor.crisisPhase >= 2
         ? '#f59e0b'
         : '#22c55e';
     ctx.fillStyle = statusCol;
-    ctx.fillRect(18, 52, w - 36, 40);
+    ctx.fillRect(18, 52, w - 36, 38);
     ctx.fillStyle = '#090d12';
-    ctx.font = 'bold 21px monospace';
-    ctx.fillText(`REAKTORSTATUS: ${reactor.status.toUpperCase()}`, 28, 80);
+    ctx.font = 'bold 19px monospace';
+    ctx.fillText(phaseInfo.label.toUpperCase(), 28, 77);
 
-    ctx.fillStyle = has('system_warnings') ? '#f8fafc' : '#475569';
-    ctx.font = '16px monospace';
-    ctx.fillText(
-      has('system_warnings')
-        ? reactor.status === 'critical'
-          ? `ACHTUNG: KERNSCHMELZE IN ${(7.5 - reactor.meltdownTimerSec).toFixed(1)}s!`
-          : reactor.status === 'warning'
-          ? 'WARNUNG: ERHÖHTE KERNTEMPERATUR'
-          : 'KEINE AKTIVEN STÖRUNGSMELDUNGEN'
-        : 'WARNSYSTEM: NICHT INSTALLIERT',
-      20,
-      126
-    );
+    // 5-segment crisis progress bar
+    for (let p = 1; p <= 5; p++) {
+      const segX = 18 + (p - 1) * 96;
+      ctx.fillStyle = p <= reactor.crisisPhase ? (p >= 4 ? '#ef4444' : p >= 2 ? '#f59e0b' : '#22c55e') : '#1e293b';
+      ctx.fillRect(segX, 98, 90, 10);
+    }
+
+    ctx.fillStyle = reactor.crisisPhase >= 4 ? '#fca5a5' : '#f8fafc';
+    ctx.font = '15px monospace';
+    if (reactor.status === 'melted') {
+      const stageTxt =
+        reactor.rebuildStage === 'none'
+          ? 'GEBÄUDE EINGESTÜRZT · WIEDERAUFBAU BEREIT'
+          : `${REBUILD_STAGE_META[reactor.rebuildStage].title} (${Math.round(reactor.rebuildProgressPct)}%)`;
+      ctx.fillText(stageTxt.slice(0, 48), 20, 136);
+    } else if (!has('system_warnings')) {
+      ctx.fillStyle = '#475569';
+      ctx.fillText('WARNSYSTEM: NICHT INSTALLIERT', 20, 136);
+    } else if (reactor.crisisPhase >= 2) {
+      const etaTxt = reactor.crisisEtaSec > 0 ? ` · ETA ${reactor.crisisEtaSec}s` : ' · STABILISIEREND';
+      ctx.fillText(`${(reactor.crisisCause ?? phaseInfo.shortLabel).slice(0, 32)}${etaTxt}`, 20, 136);
+    } else {
+      ctx.fillText('KEINE AKTIVEN STÖRUNGSMELDUNGEN', 20, 136);
+    }
 
     ctx.fillStyle = has('maintenance_status') ? '#cbd5e1' : '#475569';
     ctx.fillText(
       has('maintenance_status')
-        ? `ANLAGENZUSTAND: ${Math.round(reactor.maintenanceHealthPct)}%`
+        ? `ANLAGENZUSTAND: ${Math.round(reactor.maintenanceHealthPct)}% · NOTKÜHLUNG: ${reactor.emergencyCoolantSec > 0 ? 'AKTIV' : reactor.emergencyCoolantCooldownSec > 0 ? `CD ${Math.ceil(reactor.emergencyCoolantCooldownSec)}s` : 'BEREIT'}`
         : 'WARTUNGSSTATUS: GESPERRT',
       20,
-      160
+      168
     );
 
     if (state.research.active) {
       const rSpec = RESEARCH_TECHS[state.research.active.techId];
       const pct = Math.min(100, Math.round((state.research.active.elapsedSec / state.research.active.totalSec) * 100));
       ctx.fillStyle = '#38bdf8';
-      ctx.fillText(`FORSCHUNG: ${rSpec.name} (${pct}%)`, 20, 200);
+      ctx.fillText(`FORSCHUNG: ${rSpec.name} (${pct}%)`, 20, 202);
     } else {
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText(`FORSCHUNG: ${state.research.completed.length}/12 TECHS ABGESCHLOSSEN`, 20, 200);
+      ctx.fillText(`FORSCHUNG: ${state.research.completed.length}/12 TECHS ABGESCHLOSSEN`, 20, 202);
     }
     ctx.fillStyle = '#94a3b8';
     ctx.fillText('WEITERE UPGRADES AN DER 3D-TAFEL RECHTS ->', 20, 232);
@@ -857,15 +899,40 @@ export function drawControlUpgradeBoard(
         reactorUid: r.uid,
       });
 
-      // Repair / Rebuild button
-      const canRep = state.cash >= repairCost && (isMelted || r.maintenanceHealthPct < 98);
-      ctx.fillStyle = isMelted ? (canRep ? '#dc2626' : '#3f1d24') : canRep ? '#0284c7' : '#1e2530';
-      ctx.fillRect(bx + 12, by + 104, 144, 52);
-      ctx.fillStyle = canRep ? '#ffffff' : '#64748b';
+      // Repair / 4-Stage Rebuild button
+      const nextStage = r.rebuildStage === 'none' ? 'demolish' : r.rebuildStage;
+      const stageCost = r.rebuildProgressPct > 0 ? 0 : getRebuildStageCost(spec, nextStage);
+      const dispCost = isMelted ? stageCost : repairCost;
+      const canRep = isMelted
+        ? !r.rebuildActive && state.cash >= stageCost
+        : state.cash >= repairCost && r.maintenanceHealthPct < 98;
+      ctx.fillStyle = isMelted
+        ? r.rebuildActive
+          ? '#d97706'
+          : canRep
+          ? '#dc2626'
+          : '#3f1d24'
+        : canRep
+        ? '#0284c7'
+        : '#1e2530';
+      ctx.fillRect(bx + 12, by + 104, isMelted ? bw - 24 : 144, 52);
+      ctx.fillStyle = canRep || r.rebuildActive ? '#ffffff' : '#64748b';
       ctx.font = 'bold 12px monospace';
-      ctx.fillText(isMelted ? 'WIEDERAUFBAU' : 'WARTEN', bx + 18, by + 126);
-      ctx.fillText(`$${repairCost.toLocaleString('en-US')}`, bx + 18, by + 144);
-      registerBox(`rep_${r.uid}`, bx + 12, by + 104, 144, 52, `${r.name} reparieren/wiederaufbauen`, {
+      if (isMelted) {
+        const labelTxt = r.rebuildActive
+          ? `${REBUILD_STAGE_META[nextStage].title.slice(0, 24)} (${Math.round(r.rebuildProgressPct)}%)`
+          : `BAUPHASE STARTEN: ${REBUILD_STAGE_META[nextStage].title.slice(0, 18)}`;
+        ctx.fillText(labelTxt, bx + 18, by + 126);
+        ctx.fillText(
+          r.rebuildActive ? 'BAUARBEITEN LAUFEN IN 3D-WELT...' : `KOSTEN: $${dispCost.toLocaleString('en-US')} (AUTO-KETTE)`,
+          bx + 18,
+          by + 144
+        );
+      } else {
+        ctx.fillText('WARTEN', bx + 18, by + 126);
+        ctx.fillText(`$${dispCost.toLocaleString('en-US')}`, bx + 18, by + 144);
+      }
+      registerBox(`rep_${r.uid}`, bx + 12, by + 104, isMelted ? bw - 24 : 144, 52, `${r.name} warten/wiederaufbauen`, {
         kind: 'repair_reactor',
         reactorUid: r.uid,
       });
@@ -988,3 +1055,58 @@ export function createDialFaceTexture(title: string, unit: string, dangerStartFr
 export function getGaugeLabel(id: GaugeId): string {
   return GAUGE_SPECS[id].shortLabel;
 }
+
+export function drawRebuildSitePost(
+  ctx: CanvasRenderingContext2D,
+  reactor: ReactorInstance,
+  cash: number
+) {
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  ctx.fillStyle = '#090e17';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = reactor.rebuildActive ? '#f59e0b' : '#ef4444';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  ctx.fillStyle = reactor.rebuildActive ? '#78350f' : '#7f1d1d';
+  ctx.fillRect(8, 8, w - 16, 42);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText(`BAUSTELLE // ${reactor.name.toUpperCase()}`, 18, 36);
+
+  const stage = reactor.rebuildStage === 'none' ? 'demolish' : reactor.rebuildStage;
+  const meta = REBUILD_STAGE_META[stage];
+  const cost = reactor.rebuildProgressPct > 0 ? 0 : getRebuildStageCost(REACTOR_SPECS[reactor.typeId], stage);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText(meta.title, 18, 84);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '14px monospace';
+  ctx.fillText(meta.subtitle.slice(0, 48), 18, 112);
+
+  // Progress bar
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(18, 134, w - 36, 28);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(20, 136, Math.max(4, ((w - 40) * reactor.rebuildProgressPct) / 100), 24);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText(`${Math.round(reactor.rebuildProgressPct)}%`, 26, 154);
+
+  // Action prompt
+  ctx.fillStyle = reactor.rebuildActive ? '#064e3b' : cash >= cost ? '#f59e0b' : '#3f1d24';
+  ctx.fillRect(18, 182, w - 36, 52);
+  ctx.fillStyle = reactor.rebuildActive ? '#6ee7b7' : cash >= cost ? '#090d12' : '#fca5a5';
+  ctx.font = 'bold 17px monospace';
+  ctx.fillText(
+    reactor.rebuildActive
+      ? 'WIEDERAUFBAU AKTIV — ARBEITEN LAUFEN...'
+      : `[E / KLICK] PHASE STARTEN ($${cost.toLocaleString('en-US')})`,
+    26,
+    214
+  );
+}
+

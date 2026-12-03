@@ -4,13 +4,38 @@ import { ALL_GAUGE_IDS, GAUGE_SPECS, REACTOR_SPECS } from '../sim/catalog';
 import { createDialFaceTexture, createSignTexture, type ProceduralTextureSet } from './textures';
 import { buildInteractiveDoor, type ColliderBox, type DoorHandle, type WalkableFloor } from './doors';
 
+export interface DebrisPileEntry {
+  group: THREE.Group;
+  collider: ColliderBox;
+}
+
 export interface ReactorVisualHandle {
   group: THREE.Group;
   coreProceduralGroup: THREE.Group;
   coreCadGroup: THREE.Group;
   beaconLight: THREE.Mesh;
+  intactStructureGroup: THREE.Group;
   intactRoofGroup: THREE.Group;
-  damageGroup: THREE.Group;
+  phase4StressGroup: THREE.Group;
+  stressMat: THREE.MeshStandardMaterial;
+  bayLightMat: THREE.MeshStandardMaterial;
+  destroyedBuildingGroup: THREE.Group;
+  upperRuinParts: THREE.Group;
+  magmaMat: THREE.MeshStandardMaterial;
+  debrisPiles: DebrisPileEntry[];
+  constructionGroup: THREE.Group;
+  cranePivot: THREE.Group;
+  risingStructureGroup: THREE.Group;
+  machineryDropGroup: THREE.Group;
+  rebuildPostGroup: THREE.Group;
+  rebuildPostCanvas: HTMLCanvasElement;
+  rebuildPostCtx: CanvasRenderingContext2D;
+  rebuildPostTex: THREE.CanvasTexture;
+  intactColliders: ColliderBox[];
+  ruinedColliders: ColliderBox[];
+  corePitCollider: ColliderBox;
+  airlockDoorClosedCollider: ColliderBox;
+  interactables: THREE.Object3D[];
   cherenkovMat: THREE.MeshStandardMaterial;
   corePointLight?: THREE.PointLight;
   shockwaveRing: THREE.Mesh;
@@ -288,21 +313,30 @@ export function buildReactorBuilding(
   });
   const stackMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: textures.towerRedWhiteMap, roughness: 0.65, flatShading: true });
 
+  const intactColliders: ColliderBox[] = [];
+  const ruinedColliders: ColliderBox[] = [];
+  const debrisPiles: DebrisPileEntry[] = [];
+  const interactables: THREE.Object3D[] = [];
+
   // 1. Walkable Interior Floor Slab (13m x 13m, top y = 0.25)
   addFloorWithWalkable(group, worldOrigin, floors, 0, 0.25, 0, 13.4, 0.28, 13.4, grateMat);
   addContactShadow(group, textures.contactShadowMap, 19, 19);
 
+  // Entire Intact Building Shell + Interior Equipment (hidden upon Phase 5 collapse!)
+  const intactStructureGroup = new THREE.Group();
+  group.add(intactStructureGroup);
+
   // Exterior Concrete Walls around 13x13 hall with a South Airlock Doorway (z = +6.5, x in -1.1..+1.1)
   const wallH = 10.5;
-  addWallBoxWithCollider(group, worldOrigin, colliders, 0, wallH / 2, -6.5, 13.4, wallH, 0.5, concreteMat);
-  addWallBoxWithCollider(group, worldOrigin, colliders, -6.5, wallH / 2, 0, 0.5, wallH, 13.4, concreteMat);
-  addWallBoxWithCollider(group, worldOrigin, colliders, 6.5, wallH / 2, 0, 0.5, wallH, 13.4, concreteMat);
+  addWallBoxWithCollider(intactStructureGroup, worldOrigin, intactColliders, 0, wallH / 2, -6.5, 13.4, wallH, 0.5, concreteMat);
+  addWallBoxWithCollider(intactStructureGroup, worldOrigin, intactColliders, -6.5, wallH / 2, 0, 0.5, wallH, 13.4, concreteMat);
+  addWallBoxWithCollider(intactStructureGroup, worldOrigin, intactColliders, 6.5, wallH / 2, 0, 0.5, wallH, 13.4, concreteMat);
   // South wall split left/right around 2.4m wide airlock doorway + upper lintel
-  addWallBoxWithCollider(group, worldOrigin, colliders, -3.95, wallH / 2, 6.5, 5.5, wallH, 0.5, concreteMat);
-  addWallBoxWithCollider(group, worldOrigin, colliders, 3.95, wallH / 2, 6.5, 5.5, wallH, 0.5, concreteMat);
+  addWallBoxWithCollider(intactStructureGroup, worldOrigin, intactColliders, -3.95, wallH / 2, 6.5, 5.5, wallH, 0.5, concreteMat);
+  addWallBoxWithCollider(intactStructureGroup, worldOrigin, intactColliders, 3.95, wallH / 2, 6.5, 5.5, wallH, 0.5, concreteMat);
   const southLintel = new THREE.Mesh(new THREE.BoxGeometry(2.6, wallH - 2.9, 0.5), concreteMat);
   southLintel.position.set(0, 2.9 + (wallH - 2.9) / 2, 6.5);
-  group.add(southLintel);
+  intactStructureGroup.add(southLintel);
 
   // Reactor Block Exterior Identification Sign
   const spec = REACTOR_SPECS[typeId];
@@ -312,9 +346,9 @@ export function buildReactorBuilding(
     new THREE.MeshBasicMaterial({ map: signTex })
   );
   signMesh.position.set(0, 4.1, 6.78);
-  group.add(signMesh);
+  intactStructureGroup.add(signMesh);
 
-  // Interior Safety Strip & South Airlock Door
+  // South Airlock Door
   const airlockDoor = buildInteractiveDoor(
     {
       id: `door_reactor_${padIndex}`,
@@ -330,38 +364,62 @@ export function buildReactorBuilding(
     steelMat,
     darkConcreteMat
   );
-  // Detach from local origin to place relative to scene/group cleanly
   airlockDoor.group.position.set(0, 0.25, 6.5);
-  group.add(airlockDoor.group);
+  intactStructureGroup.add(airlockDoor.group);
   doors.push(airlockDoor.handle);
-  colliders.push(airlockDoor.closedCollider);
   doorInteractables.push(...airlockDoor.handle.interactables);
 
-  // Interior Observation Catwalk Balcony (South & West gallery at y = 3.2m + stair along East inner wall)
-  addFloorWithWalkable(group, worldOrigin, floors, 0, 3.2, 4.8, 12.2, 0.2, 2.4, grateMat);
-  addYellowRailing(group, -5.8, 3.65, 5.8, 3.65, 3.2, railMat);
-  addStairRamp(group, worldOrigin, floors, 4.9, 0.6, 1.5, 6.0, 0.25, 3.2, 'z', grateMat, railMat);
+  // Interior Observation Catwalk Balcony (South gallery at y = 3.2m + stair along East inner wall)
+  addFloorWithWalkable(intactStructureGroup, worldOrigin, floors, 0, 3.2, 4.8, 12.2, 0.2, 2.4, grateMat);
+  addYellowRailing(intactStructureGroup, -5.8, 3.65, 5.8, 3.65, 3.2, railMat);
+  addStairRamp(intactStructureGroup, worldOrigin, floors, 4.9, 0.6, 1.5, 6.0, 0.25, 3.2, 'z', grateMat, railMat);
 
-  // Interior Overhead Bridge Crane (visible inside every reactor hall)
+  // Interior Overhead Bridge Crane (part of intact structure — replaced by fallen crane when destroyed!)
   const craneBridge = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.65, 1.1), railMat);
   craneBridge.position.set(0, 9.2, -1.2);
-  group.add(craneBridge);
+  intactStructureGroup.add(craneBridge);
   const trolley = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.7, 1.4), steelMat);
   trolley.position.set(0, 8.6, -1.2);
-  group.add(trolley);
+  intactStructureGroup.add(trolley);
 
   // Interior warm-white high-bay luminaire glow bar
-  const bayLightBar = new THREE.Mesh(
-    new THREE.BoxGeometry(7.0, 0.14, 0.6),
-    new THREE.MeshStandardMaterial({ color: 0xe0f2fe, emissive: 0xbae6fd, emissiveIntensity: 1.5 })
-  );
+  const bayLightMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    emissive: 0xbae6fd,
+    emissiveIntensity: 1.5,
+  });
+  const bayLightBar = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.14, 0.6), bayLightMat);
   bayLightBar.position.set(0, 10.1, 2.5);
-  group.add(bayLightBar);
+  intactStructureGroup.add(bayLightBar);
+
+  // Phase 3 & 4 Thermal Stress / Glowing Crack Overlay Group
+  const phase4StressGroup = new THREE.Group();
+  phase4StressGroup.visible = false;
+  const stressMat = new THREE.MeshStandardMaterial({
+    color: 0xff5a1f,
+    emissive: 0xff3d00,
+    emissiveIntensity: 2.0,
+    roughness: 0.4,
+  });
+  for (const [fx, fy, fz, rw, rh, ry] of [
+    [-3.2, 4.8, 6.77, 1.8, 0.18, 0],
+    [3.1, 6.2, 6.77, 2.2, 0.2, 0],
+    [-6.77, 5.5, -1.2, 2.5, 0.18, Math.PI / 2],
+    [6.77, 6.8, 1.4, 2.1, 0.18, Math.PI / 2],
+    [0, 5.2, -6.77, 3.2, 0.2, 0],
+  ] as [number, number, number, number, number, number][]) {
+    const fissure = new THREE.Mesh(new THREE.BoxGeometry(rw, rh, 0.08), stressMat);
+    fissure.position.set(fx, fy, fz);
+    fissure.rotation.y = ry;
+    fissure.rotation.z = 0.24;
+    phase4StressGroup.add(fissure);
+  }
+  intactStructureGroup.add(phase4StressGroup);
 
   // Core Reactor Pit / Pedestal inside the hall (at local (0, 0.25, -1.4))
   const coreHost = new THREE.Group();
   coreHost.position.set(0, 0.25, -1.4);
-  group.add(coreHost);
+  intactStructureGroup.add(coreHost);
 
   const coreGroup = new THREE.Group();
   const coreCadGroup = new THREE.Group();
@@ -374,19 +432,18 @@ export function buildReactorBuilding(
   baseGlowRing.position.y = 0.08;
   coreHost.add(baseGlowRing);
 
-  // Prevent player walking directly into the reactor core pit
-  colliders.push({
+  const corePitCollider: ColliderBox = {
     minX: worldOrigin.x - 3.6,
     maxX: worldOrigin.x + 3.6,
     minZ: worldOrigin.z - 5.2,
     maxZ: worldOrigin.z + 2.2,
     minY: 0,
     maxY: 12,
-  });
+  };
 
-  // Roof / Exterior Architectural Silhouette Group (hidden when reactor melts!)
+  // Roof / Exterior Architectural Silhouette Group (inside intactStructureGroup)
   const intactRoofGroup = new THREE.Group();
-  group.add(intactRoofGroup);
+  intactStructureGroup.add(intactRoofGroup);
 
   let beaconY = 16.5;
 
@@ -672,41 +729,254 @@ export function buildReactorBuilding(
   beaconLight.position.set(0, beaconY, 0);
   intactRoofGroup.add(beaconLight);
 
-  // MELTDOWN DESTROYED STATE GROUP (Crater rim, exposed rebar, molten core slag, charred debris)
-  const damageGroup = new THREE.Group();
-  damageGroup.visible = false;
-  const scorchMat = new THREE.MeshStandardMaterial({ color: 0x15110e, roughness: 0.96, metalness: 0.08 });
+  // FULL BUILDING DESTRUCTION GROUP (collapsed exterior walls, fallen crane, ruined core crater, twisted steel, rubble)
+  const destroyedBuildingGroup = new THREE.Group();
+  destroyedBuildingGroup.visible = false;
+  group.add(destroyedBuildingGroup);
+
+  const upperRuinParts = new THREE.Group();
+  const lowerRuinParts = new THREE.Group();
+  destroyedBuildingGroup.add(lowerRuinParts, upperRuinParts);
+
+  const scorchConcreteMat = new THREE.MeshStandardMaterial({
+    color: 0x26292e,
+    map: textures.concreteMap,
+    roughness: 0.96,
+    metalness: 0.04,
+    flatShading: true,
+  });
+  const charredSteelMat = new THREE.MeshStandardMaterial({
+    color: 0x2d3138,
+    roughness: 0.72,
+    metalness: 0.68,
+    flatShading: true,
+  });
+  const burntCraneMat = new THREE.MeshStandardMaterial({
+    color: 0x8a5b14,
+    roughness: 0.78,
+    metalness: 0.45,
+    flatShading: true,
+  });
   const magmaMat = new THREE.MeshStandardMaterial({
     color: 0xff5500,
     emissive: 0xff3300,
-    emissiveIntensity: 3.4,
+    emissiveIntensity: 3.0,
     roughness: 0.35,
   });
 
-  const breachRim = new THREE.Mesh(new THREE.TorusGeometry(4.6, 0.9, 8, 14), scorchMat);
-  breachRim.rotation.x = Math.PI / 2;
-  breachRim.position.y = 10.4;
-  damageGroup.add(breachRim);
+  // Scorched ground decal inside hall
+  const scorchFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(15.2, 15.2),
+    new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.98, transparent: true, opacity: 0.85 })
+  );
+  scorchFloor.rotation.x = -Math.PI / 2;
+  scorchFloor.position.set(0, 0.27, 0);
+  lowerRuinParts.add(scorchFloor);
 
-  // Twisted exposed steel rebar jutting out of blasted roof crater
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.2, 6), steelMat);
-    bar.position.set(Math.cos(a) * 4.4, 11.4, Math.sin(a) * 4.4);
-    bar.rotation.z = Math.cos(a) * 0.65;
-    bar.rotation.x = -Math.sin(a) * 0.65;
-    damageGroup.add(bar);
+  // Ruined Jagged Perimeter Concrete Walls (South breach open in center so First-Person player can walk inside!)
+  const ruinedWallSegments: [number, number, number, number, number, number, boolean][] = [
+    // North wall broken jagged blocks
+    [-4.2, 3.2, -6.5, 4.8, 6.4, 0.55, true],
+    [0.2, 1.4, -6.5, 4.2, 2.8, 0.65, false],
+    [4.4, 2.8, -6.5, 4.5, 5.6, 0.55, true],
+    // West wall shattered piers
+    [-6.5, 2.9, -3.6, 0.55, 5.8, 6.2, true],
+    [-6.5, 1.6, 3.4, 0.55, 3.2, 6.6, false],
+    // East wall collapsed chunks
+    [6.5, 2.4, -3.4, 0.55, 4.8, 6.4, true],
+    [6.5, 1.9, 3.6, 0.55, 3.8, 6.2, false],
+    // South wall flanks leaving wide jagged breach in [-2.4..+2.4]
+    [-4.6, 2.2, 6.5, 4.2, 4.4, 0.55, true],
+    [4.6, 2.1, 6.5, 4.2, 4.2, 0.55, true],
+  ];
+  for (const [wx, wy, wz, ww, wh, wd, isUpper] of ruinedWallSegments) {
+    const targetParent = isUpper ? upperRuinParts : lowerRuinParts;
+    addWallBoxWithCollider(targetParent, worldOrigin, ruinedColliders, wx, wy, wz, ww, wh, wd, scorchConcreteMat);
+    // Protruding twisted rebar along shattered top edges
+    for (let b = -1; b <= 1; b += 2) {
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 5), charredSteelMat);
+      rod.position.set(wx + b * (ww > wd ? 0.8 : 0), wy + wh * 0.5 + 0.4, wz + b * (wd > ww ? 0.8 : 0));
+      rod.rotation.z = b * 0.35;
+      rod.rotation.x = 0.25;
+      targetParent.add(rod);
+    }
   }
 
-  const slag = new THREE.Mesh(new THREE.SphereGeometry(2.9, 14, 10), magmaMat);
-  slag.scale.y = 0.35;
-  slag.position.set(0, 1.4, -1.4);
-  damageGroup.add(slag);
+  // Collapsed Overhead Yellow Bridge Crane fallen diagonally inside hall
+  const fallenCrane = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.65, 1.05), burntCraneMat);
+  fallenCrane.position.set(-0.5, 1.9, 1.2);
+  fallenCrane.rotation.z = -0.34;
+  fallenCrane.rotation.y = 0.22;
+  upperRuinParts.add(fallenCrane);
 
-  const hazardBar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.3, 0.3), hazardMat);
-  hazardBar.position.set(0, 1.4, 5.2);
-  damageGroup.add(hazardBar);
-  group.add(damageGroup);
+  // Shattered roof concrete slabs & bent steel roof girders resting tilted over ruins
+  for (const [rx, ry, rz, rotX, rotZ] of [
+    [-4.2, 5.4, -4.2, 0.32, -0.28],
+    [4.1, 4.8, -3.8, 0.24, 0.38],
+    [0.6, 1.8, 3.2, -0.18, 0.14],
+  ] as [number, number, number, number, number][]) {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.38, 3.8), scorchConcreteMat);
+    slab.position.set(rx, ry, rz);
+    slab.rotation.set(rotX, 0.2, rotZ);
+    upperRuinParts.add(slab);
+  }
+
+  // Ruptured Reactor Crater Rim + Molten Corium Core Slag + Wrecked Steam Generator Shells
+  const craterRim = new THREE.Mesh(new THREE.TorusGeometry(3.4, 0.72, 7, 14), scorchConcreteMat);
+  craterRim.rotation.x = Math.PI / 2;
+  craterRim.position.set(0, 0.68, -1.4);
+  lowerRuinParts.add(craterRim);
+
+  const slag = new THREE.Mesh(new THREE.SphereGeometry(2.6, 14, 10), magmaMat);
+  slag.scale.y = 0.28;
+  slag.position.set(0, 0.55, -1.4);
+  lowerRuinParts.add(slag);
+
+  for (const sx of [-3.3, 3.3]) {
+    const wreckedSg = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.9, 4.2, 10), charredSteelMat);
+    wreckedSg.position.set(sx, 1.35, -1.6);
+    wreckedSg.rotation.z = sx < 0 ? 1.18 : -1.24;
+    wreckedSg.rotation.x = 0.28;
+    lowerRuinParts.add(wreckedSg);
+  }
+
+  // 10 Distinct Concrete/Steel Debris Piles (both exterior yard & interior ruins) with physical First-Person colliders!
+  const debrisCoords: [number, number, number, number][] = [
+    [-3.2, 4.2, 1.25, 0.4],
+    [3.1, 3.6, 1.35, 1.1],
+    [-4.8, 8.6, 1.45, 0.2],
+    [4.4, 8.8, 1.3, 2.1],
+    [-1.4, 9.8, 1.1, 0.8],
+    [1.8, 10.6, 1.2, 1.6],
+    [-7.8, 2.2, 1.35, 0.5],
+    [7.8, -1.5, 1.4, 2.4],
+    [-2.5, -8.2, 1.3, 1.3],
+    [3.6, -7.8, 1.25, 0.7],
+  ];
+  for (const [dx, dz, rad, rot] of debrisCoords) {
+    const pile = new THREE.Group();
+    pile.position.set(dx, 0, dz);
+    pile.rotation.y = rot;
+    for (let k = 0; k < 3; k++) {
+      const chunk = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(rad * (0.65 - k * 0.14), 0),
+        k === 2 ? charredSteelMat : scorchConcreteMat
+      );
+      chunk.position.set((k - 1) * 0.45, rad * (0.28 + (k === 1 ? 0.18 : 0)), (k % 2 - 0.5) * 0.35);
+      chunk.scale.set(1.2, 0.68, 0.95);
+      chunk.castShadow = true;
+      pile.add(chunk);
+    }
+    destroyedBuildingGroup.add(pile);
+    debrisPiles.push({
+      group: pile,
+      collider: {
+        minX: worldOrigin.x + dx - rad * 0.95,
+        maxX: worldOrigin.x + dx + rad * 0.95,
+        minZ: worldOrigin.z + dz - rad * 0.95,
+        maxZ: worldOrigin.z + dz + rad * 0.95,
+        minY: 0,
+        maxY: 2.2,
+      },
+    });
+  }
+
+  // VISIBLE 4-STAGE RECONSTRUCTION GROUP (Tower Crane, Hazard Perimeter, Rising Containment, Core Installation)
+  const constructionGroup = new THREE.Group();
+  constructionGroup.visible = false;
+  group.add(constructionGroup);
+
+  const craneTowerMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.42, metalness: 0.5, flatShading: true });
+  const scaffoldMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.6, metalness: 0.7, flatShading: true });
+
+  // Construction crane mast grounded beside pad at (-8.2, 0, 7.6)
+  const mastBase = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.6, 2.2), darkConcreteMat);
+  mastBase.position.set(-8.2, 0.3, 7.6);
+  constructionGroup.add(mastBase);
+  const mastCol = new THREE.Mesh(new THREE.BoxGeometry(0.95, 19.5, 0.95), craneTowerMat);
+  mastCol.position.set(-8.2, 9.9, 7.6);
+  mastCol.castShadow = true;
+  constructionGroup.add(mastCol);
+
+  const cranePivot = new THREE.Group();
+  cranePivot.position.set(-8.2, 19.6, 7.6);
+  const craneCab = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.4, 1.5), steelMat);
+  craneCab.position.set(0, 0.7, 0);
+  const jib = new THREE.Mesh(new THREE.BoxGeometry(15.5, 0.65, 0.65), craneTowerMat);
+  jib.position.set(5.2, 0.9, 0);
+  const counterJib = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.85, 0.95), darkConcreteMat);
+  counterJib.position.set(-3.2, 0.85, 0);
+  const hookLine = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 6.5, 6), steelMat);
+  hookLine.position.set(9.5, -2.5, 0);
+  cranePivot.add(craneCab, jib, counterJib, hookLine);
+  constructionGroup.add(cranePivot);
+
+  // Rising Concrete Structure & Containment Dome (scaled Y by rebuildProgressPct during 'structure'!)
+  const risingStructureGroup = new THREE.Group();
+  risingStructureGroup.visible = false;
+  for (const [sx, sz, sw, sd] of [
+    [0, -6.5, 13.4, 0.5],
+    [-6.5, 0, 0.5, 13.4],
+    [6.5, 0, 0.5, 13.4],
+    [-3.95, 6.5, 5.5, 0.5],
+    [3.95, 6.5, 5.5, 0.5],
+  ] as [number, number, number, number][]) {
+    const wallPart = new THREE.Mesh(new THREE.BoxGeometry(sw, 10.5, sd), concreteMat);
+    wallPart.position.set(sx, 5.25, sz);
+    risingStructureGroup.add(wallPart);
+  }
+  const scaffoldWireMat = new THREE.MeshBasicMaterial({ color: 0x94a3b8, wireframe: true });
+  const scaffoldFrame = new THREE.Mesh(new THREE.BoxGeometry(14.0, 11.0, 14.0), scaffoldWireMat);
+  scaffoldFrame.position.set(0, 5.5, 0);
+  risingStructureGroup.add(scaffoldFrame);
+  constructionGroup.add(risingStructureGroup);
+
+  for (const bx of [-5.2, 5.2]) {
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.32, 0.35), hazardMat);
+    curb.position.set(bx, 0.16, 8.2);
+    constructionGroup.add(curb);
+  }
+
+  // Machinery Installation Drop Group (used during 'machinery' stage)
+  const machineryDropGroup = new THREE.Group();
+  machineryDropGroup.visible = false;
+  const dropVessel = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.45, 4.4, 14), steelMat);
+  dropVessel.position.set(0, 2.5, -1.4);
+  const dropCrane = new THREE.Mesh(new THREE.BoxGeometry(12.0, 0.65, 1.1), railMat);
+  dropCrane.position.set(0, 9.2, -1.2);
+  machineryDropGroup.add(dropVessel, dropCrane);
+  constructionGroup.add(machineryDropGroup);
+
+  // Interactive 3D Site Reconstruction Post outside South Breach (0, 0, +11.4)
+  const rebuildPostGroup = new THREE.Group();
+  rebuildPostGroup.position.set(0, 0, 11.4);
+  rebuildPostGroup.visible = false;
+  group.add(rebuildPostGroup);
+
+  const postStanchion = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.3, 0.45), scaffoldMat);
+  postStanchion.position.set(0, 0.65, 0);
+  rebuildPostGroup.add(postStanchion);
+
+  const rebuildPostCanvas = document.createElement('canvas');
+  rebuildPostCanvas.width = 512;
+  rebuildPostCanvas.height = 256;
+  const rebuildPostCtx = rebuildPostCanvas.getContext('2d')!;
+  const rebuildPostTex = new THREE.CanvasTexture(rebuildPostCanvas);
+  rebuildPostTex.colorSpace = THREE.SRGBColorSpace;
+
+  const postPanel = new THREE.Mesh(
+    new THREE.BoxGeometry(2.1, 1.15, 0.16),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.6 })
+  );
+  postPanel.position.set(0, 1.65, 0);
+  postPanel.rotation.x = -0.3;
+  const postScreen = new THREE.Mesh(new THREE.PlaneGeometry(1.92, 0.96), new THREE.MeshBasicMaterial({ map: rebuildPostTex }));
+  postScreen.position.set(0, 1.67, 0.09);
+  postScreen.rotation.x = -0.3;
+  postScreen.userData.controlAction = `rebuild_reactor:${padIndex}`;
+  postScreen.userData.label = `Wiederaufbau Block ${padIndex + 1} starten / fortsetzen`;
+  rebuildPostGroup.add(postPanel, postScreen);
+  interactables.push(postScreen);
 
   // Expanding Blast Shockwave Ring (animated on meltdown!)
   const shockwaveRing = new THREE.Mesh(
@@ -729,8 +999,28 @@ export function buildReactorBuilding(
     coreProceduralGroup: coreGroup,
     coreCadGroup,
     beaconLight,
+    intactStructureGroup,
     intactRoofGroup,
-    damageGroup,
+    phase4StressGroup,
+    stressMat,
+    bayLightMat,
+    destroyedBuildingGroup,
+    upperRuinParts,
+    magmaMat,
+    debrisPiles,
+    constructionGroup,
+    cranePivot,
+    risingStructureGroup,
+    machineryDropGroup,
+    rebuildPostGroup,
+    rebuildPostCanvas,
+    rebuildPostCtx,
+    rebuildPostTex,
+    intactColliders,
+    ruinedColliders,
+    corePitCollider,
+    airlockDoorClosedCollider: airlockDoor.closedCollider,
+    interactables,
     cherenkovMat,
     shockwaveRing,
   };
@@ -1023,13 +1313,13 @@ export function buildTurbineHallAndMachinery(
     plinth.position.y = 0.68;
     turbProc.add(plinth);
 
-    // Spinning rotor & coupling indicator (stays visible even with low-poly STL turbine casing!)
+    // Spinning rotor & coupling indicator between turbine output flange and generator input
     const rotorGroup = new THREE.Group();
-    rotorGroup.position.set(4.8, 1.55, 0);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 4.2, 8), steelMat);
+    rotorGroup.position.set(4.9, 1.35, 0);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 3.2, 8), steelMat);
     shaft.rotation.z = Math.PI / 2;
     rotorGroup.add(shaft);
-    const couplerHub = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.35, 8), copperMat);
+    const couplerHub = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.32, 8), copperMat);
     couplerHub.rotation.z = Math.PI / 2;
     rotorGroup.add(couplerHub);
     turbGroup.add(rotorGroup);
@@ -1197,10 +1487,15 @@ export function buildPumpHouse(
   colliders.push(pDoor.closedCollider);
   doorInteractables.push(...pDoor.handle.interactables);
 
-  // Overhead hoist rail & ceiling luminaire
-  const hoist = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.35, 0.35), yellowMat);
+  // Overhead hoist rail cleanly anchored into West & East walls (-7..+7) with gusset brackets
+  const hoist = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.35, 0.35), yellowMat);
   hoist.position.set(0, 5.4, -1.6);
   group.add(hoist);
+  for (const bx of [-6.65, 6.65]) {
+    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.2, 0.45), steelMat);
+    bracket.position.set(bx, 4.9, -1.6);
+    group.add(bracket);
+  }
 
   // 4 Massive Centrifugal Cooling Water Pumps (aligned at zLocal = -1.6)
   for (let i = 0; i < 4; i++) {

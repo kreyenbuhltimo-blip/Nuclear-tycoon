@@ -7,6 +7,7 @@ import {
   createSignTexture,
   drawControlMonitorScreen,
   drawControlUpgradeBoard,
+  drawRebuildSitePost,
   drawResearchTerminalScreen,
   type ProceduralTextureSet,
   type UpgradeBoardHitbox,
@@ -43,7 +44,7 @@ import {
   type ResearchInstituteHandle,
 } from './models';
 import type { ColliderBox, DoorHandle, WalkableFloor } from './doors';
-import { rebuildPlantPipeNetwork } from './piping';
+import { getCoolingLoopHex, rebuildPlantPipeNetwork, type PipeNetworkHandles } from './piping';
 import { PooledParticleSystem } from './particles';
 
 const _vec3 = new THREE.Vector3();
@@ -109,7 +110,15 @@ export class NuclearPlantWorld {
   private treeFallbackMat: THREE.MeshStandardMaterial | null = null;
   private vehicleAnchors: THREE.Group[] = [];
   private pipeGroup: THREE.Group;
+  private pipeHandles?: PipeNetworkHandles;
+  private neighborScorchMeshes: THREE.Mesh[] = [];
+  private knownReactorStatus = new Map<string, string>();
+  private lastPipeLayoutKey = '';
+  private lastColliderStateKey = '';
+  private nearbySmokeFactor = 0;
+  private isNearMelted = false;
 
+  private baseColliders: ColliderBox[] = [];
   private colliders: ColliderBox[] = [];
   private floors: WalkableFloor[] = [];
   private doors: DoorHandle[] = [];
@@ -202,8 +211,9 @@ export class NuclearPlantWorld {
 
     const aspect = (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight);
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.12, 550);
-    this.camera.position.set(62, 24, 52);
-    this.camera.lookAt(0, 7, -10);
+    // Strictly First-Person camera from initial frame inside the Control Room
+    this.camera.position.set(0, 3.72, 23.2);
+    this.camera.lookAt(0, 3.2, 0);
 
     // Warm/Cool Lighting Rig
     this.hemiLight = new THREE.HemisphereLight(0x9ac5f4, 0x3b4234, 0.76);
@@ -349,29 +359,35 @@ export class NuclearPlantWorld {
       });
     }
 
-    // Build 4 High-Voltage Grid Pylons
+    // Build 4 High-Voltage Grid Pylons with cables anchored directly to rotated crossarm insulators
     const pylonCoords: [number, number, number][] = [
       [34, 0, -2],
       [58, 0, 10],
       [88, 0, 26],
       [122, 0, 44],
     ];
+    const pylonRotY = -0.45;
     const pylonSteel = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.7, flatShading: true });
     pylonCoords.forEach(([px, py, pz], idx) => {
       const pylon = buildGridPylon(this.textures);
       pylon.group.position.set(px, py, pz);
-      pylon.group.rotation.y = -0.45;
+      pylon.group.rotation.y = pylonRotY;
       this.scene.add(pylon.group);
       this.gridPylons.push(pylon);
 
       if (idx > 0) {
         const prev = pylonCoords[idx - 1];
-        for (const zOff of [-2.2, 2.2]) {
-          const p0 = new THREE.Vector3(prev[0], 15.4, prev[2] + zOff);
-          const p1 = new THREE.Vector3((prev[0] + px) * 0.5, 11.8, (prev[2] + pz) * 0.5 + zOff);
-          const p2 = new THREE.Vector3(px, 15.4, pz + zOff);
+        for (const xArmOff of [-2.61, 2.61]) {
+          const p0 = new THREE.Vector3(xArmOff, 15.2, 0)
+            .applyAxisAngle(_up, pylonRotY)
+            .add(new THREE.Vector3(prev[0], 0, prev[2]));
+          const p2 = new THREE.Vector3(xArmOff, 15.2, 0)
+            .applyAxisAngle(_up, pylonRotY)
+            .add(new THREE.Vector3(px, 0, pz));
+          const p1 = p0.clone().lerp(p2, 0.5);
+          p1.y = 11.4;
           const curve = new THREE.CatmullRomCurve3([p0, p1, p2]);
-          const cable = new THREE.Mesh(new THREE.TubeGeometry(curve, 8, 0.06, 4, false), pylonSteel);
+          const cable = new THREE.Mesh(new THREE.TubeGeometry(curve, 10, 0.06, 4, false), pylonSteel);
           this.scene.add(cable);
         }
       }
@@ -391,11 +407,35 @@ export class NuclearPlantWorld {
       this.floodLights.push(pl);
     });
 
-    this.explosionLight = new THREE.PointLight(0xff6b1a, 0, 95, 1.4);
+    this.explosionLight = new THREE.PointLight(0xff6b1a, 0, 125, 1.3);
     this.explosionLight.position.set(0, 12, -20);
     this.scene.add(this.explosionLight);
 
-    this.syncWithSimulation(initialState);
+    // Neighboring structure blast-soot scorch decals (visible when any reactor is melted)
+    const scorchMat = new THREE.MeshStandardMaterial({
+      color: 0x16181c,
+      roughness: 0.98,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const thScorch = new THREE.Mesh(new THREE.PlaneGeometry(16, 4.6), scorchMat);
+    thScorch.position.set(0, 4.4, -2.76);
+    thScorch.rotation.y = Math.PI;
+    thScorch.visible = false;
+    this.scene.add(thScorch);
+    this.neighborScorchMeshes.push(thScorch);
+
+    const crScorch = new THREE.Mesh(new THREE.PlaneGeometry(12, 1.3), scorchMat);
+    crScorch.position.set(0, 2.7, 16.72);
+    crScorch.rotation.y = Math.PI;
+    crScorch.visible = false;
+    this.scene.add(crScorch);
+    this.neighborScorchMeshes.push(crScorch);
+
+    // Snapshot fixed plant colliders before adding dynamic reactor pad colliders
+    this.baseColliders = [...this.colliders];
+
+    this.syncWithSimulation(initialState, true);
     this.refreshInteractableList();
     this.monitorRefreshAccum = 1.0;
 
@@ -412,13 +452,41 @@ export class NuclearPlantWorld {
   }
 
   private refreshInteractableList() {
+    const reactorInteractables: THREE.Object3D[] = [];
+    this.reactorVisuals.forEach((rv) => {
+      reactorInteractables.push(...rv.interactables);
+    });
     this.allInteractables = [
       ...this.controlRoom.interactables,
       ...this.pumpHouse.interactables,
       ...this.researchInstitute.interactables,
       ...this.plazaInteractables,
       ...this.doorInteractables,
+      ...reactorInteractables,
     ];
+  }
+
+  private rebuildActiveColliders(state: SimulationState) {
+    this.colliders.length = 0;
+    this.colliders.push(...this.baseColliders);
+    for (const r of state.reactors) {
+      const vis = this.reactorVisuals.get(r.uid);
+      if (!vis) continue;
+      const isMelted = r.status === 'melted';
+      if (!isMelted) {
+        this.colliders.push(...vis.intactColliders, vis.airlockDoorClosedCollider, vis.corePitCollider);
+      } else if (r.rebuildStage === 'none' || r.rebuildStage === 'demolish' || r.rebuildStage === 'clear_debris') {
+        this.colliders.push(...vis.ruinedColliders, vis.corePitCollider);
+        for (let i = 0; i < vis.debrisPiles.length; i++) {
+          if (vis.debrisPiles[i].group.visible) {
+            this.colliders.push(vis.debrisPiles[i].collider);
+          }
+        }
+      } else {
+        // 'structure' or 'machinery': active construction enclosure
+        this.colliders.push(...vis.intactColliders, vis.corePitCollider);
+      }
+    }
   }
 
   private async loadReactorCoreStl(typeId: ReactorTypeId, vis: ReactorVisualHandle) {
@@ -710,12 +778,15 @@ export class NuclearPlantWorld {
       this.scene.add(ring);
     }
 
-    // Perimeter Security Fence Posts
+    // Perimeter Security Fence Posts & Connecting Horizontal Rails (South entry gate open between x=-10..+8)
     const postGeo = new THREE.CylinderGeometry(0.1, 0.1, 3.2, 6);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.4, metalness: 0.8, flatShading: true });
     const postCoords: [number, number][] = [];
     for (let x = -58; x <= 58; x += 6) {
-      postCoords.push([x, -58], [x, 42]);
+      postCoords.push([x, -58]);
+      if (x !== -4 && x !== 2) {
+        postCoords.push([x, 42]);
+      }
     }
     for (let z = -52; z <= 36; z += 6) {
       postCoords.push([-58, z], [58, z]);
@@ -730,6 +801,23 @@ export class NuclearPlantWorld {
     });
     posts.computeBoundingSphere();
     this.scene.add(posts);
+
+    const railSpans: [number, number, number, number][] = [
+      [0, -58, 116, 0], // North wall
+      [-34, 42, 48, 0], // South-West span (-58..-10)
+      [33, 42, 50, 0], // South-East span (+8..+58)
+      [-58, -8, 100, Math.PI / 2], // West wall
+      [58, -8, 100, Math.PI / 2], // East wall
+    ];
+    for (const [rx, rz, len, rotY] of railSpans) {
+      const spanGeo = new THREE.BoxGeometry(len, 0.08, 0.08);
+      for (const railY of [1.4, 2.6]) {
+        const rail = new THREE.Mesh(spanGeo, postMat);
+        rail.position.set(rx, railY, rz);
+        rail.rotation.y = rotY;
+        this.scene.add(rail);
+      }
+    }
 
     // Perimeter Low-Poly Pine Forest (single InstancedMesh swappable with pine_tree_lowpoly.stl)
     const fallbackTreeGeo = new THREE.ConeGeometry(2.3, 8.8, 6);
@@ -771,11 +859,13 @@ export class NuclearPlantWorld {
     this.scene.add(trees);
   }
 
-  public syncWithSimulation(state: SimulationState) {
+  public syncWithSimulation(state: SimulationState, suppressExplosion = false) {
     this.simState = state;
     this.upgradeBoardDirty = true;
 
-    let rebuildPipes = false;
+    let addedReactor = false;
+    let colliderNeedsRebuild = false;
+
     for (const r of state.reactors) {
       let vis = this.reactorVisuals.get(r.uid);
       if (!vis) {
@@ -794,33 +884,123 @@ export class NuclearPlantWorld {
         this.scene.add(vis.group);
         this.reactorVisuals.set(r.uid, vis);
         void this.loadReactorCoreStl(r.typeId, vis);
-        this.refreshInteractableList();
-        rebuildPipes = true;
+        this.knownReactorStatus.set(r.uid, r.status);
+        addedReactor = true;
+        colliderNeedsRebuild = true;
       }
 
-      const wasMelted = vis.damageGroup.visible;
+      const prevStatus = this.knownReactorStatus.get(r.uid);
       const isMelted = r.status === 'melted';
-      vis.damageGroup.visible = isMelted;
-      vis.intactRoofGroup.visible = !isMelted;
+      const newlyMelted = !suppressExplosion && prevStatus !== undefined && prevStatus !== 'melted' && isMelted;
+      this.knownReactorStatus.set(r.uid, r.status);
+
+      const stage = r.rebuildStage;
+      const stageFrac = THREE.MathUtils.clamp(r.rebuildProgressPct / 100, 0, 1);
+
+      // 1. Intact building vs Phase 3/4 thermal fissure stress vs Destroyed ruins vs 4-stage Construction
+      const showIntact = !isMelted;
+      const showRuins = isMelted && (stage === 'none' || stage === 'demolish' || stage === 'clear_debris');
+      const showConstruction = isMelted && stage !== 'none';
+
+      vis.intactStructureGroup.visible = showIntact;
+      vis.intactRoofGroup.visible = showIntact;
+      vis.phase4StressGroup.visible = showIntact && r.crisisPhase >= 3;
+      if (vis.phase4StressGroup.visible) {
+        vis.stressMat.emissiveIntensity = r.crisisPhase === 4 ? 2.4 : 0.9;
+      }
+
+      vis.destroyedBuildingGroup.visible = showRuins;
+      if (showRuins) {
+        if (stage === 'demolish') {
+          vis.upperRuinParts.visible = stageFrac < 0.95;
+          vis.upperRuinParts.scale.y = Math.max(0.05, 1 - stageFrac);
+        } else if (stage === 'clear_debris') {
+          vis.upperRuinParts.visible = false;
+        } else {
+          vis.upperRuinParts.visible = true;
+          vis.upperRuinParts.scale.y = 1;
+        }
+
+        // Hide debris piles sequentially as debrisClearedPct increases
+        const clearedCount = Math.floor((r.debrisClearedPct / 100) * vis.debrisPiles.length);
+        for (let i = 0; i < vis.debrisPiles.length; i++) {
+          vis.debrisPiles[i].group.visible = i >= clearedCount;
+        }
+        vis.magmaMat.emissiveIntensity = stage === 'none' ? 2.8 : 0.9;
+      }
+
+      vis.constructionGroup.visible = showConstruction;
+      if (showConstruction) {
+        if (stage === 'structure') {
+          vis.risingStructureGroup.visible = true;
+          vis.risingStructureGroup.scale.y = Math.max(0.08, stageFrac);
+          vis.machineryDropGroup.visible = false;
+        } else if (stage === 'machinery') {
+          vis.risingStructureGroup.visible = true;
+          vis.risingStructureGroup.scale.y = 1;
+          vis.machineryDropGroup.visible = true;
+          vis.machineryDropGroup.position.y = (1 - stageFrac) * 6.5;
+        } else {
+          vis.risingStructureGroup.visible = false;
+          vis.machineryDropGroup.visible = false;
+        }
+      }
+
+      vis.rebuildPostGroup.visible = isMelted;
 
       // Cherenkov core glow intensity scales with thermal %
       vis.cherenkovMat.emissiveIntensity = isMelted ? 0 : 0.4 + (r.actualThermalPct / 100) * 2.4;
 
-      // Trigger dramatic visual explosion when reactor newly melts!
-      if (isMelted && !wasMelted) {
+      // Trigger dramatic AAA visual explosion ONLY on live transition into meltdown!
+      if (newlyMelted) {
         this.triggerMeltdownVisuals(r.padIndex, vis);
+      }
+
+      // Live coolant pipe loop color indicator
+      const pipeMatEntry = this.pipeHandles?.reactorMaterials.get(r.uid);
+      if (pipeMatEntry && !showRuins) {
+        pipeMatEntry.coldMat.color.setHex(getCoolingLoopHex(r.coolingState));
       }
     }
 
-    const prevTowers = this.coolingTowers.filter((ct) => ct.group.visible).length;
+    if (addedReactor) {
+      this.refreshInteractableList();
+    }
+
+    const anyMelted = state.reactors.some((r) => r.status === 'melted');
+    for (const sc of this.neighborScorchMeshes) {
+      sc.visible = anyMelted;
+    }
+
     this.coolingTowers.forEach((ct, idx) => {
       ct.group.visible = idx < Math.min(4, state.upgrades.coolingTowers);
     });
     const newTowers = this.coolingTowers.filter((ct) => ct.group.visible).length;
 
-    if (rebuildPipes || prevTowers !== newTowers || this.pipeGroup.children.length === 0) {
+    const pipeLayoutKey =
+      `${newTowers}|` +
+      state.reactors
+        .map((r) => `${r.uid}:${r.status === 'melted' && (r.rebuildStage === 'none' || r.rebuildStage === 'demolish' || r.rebuildStage === 'clear_debris') ? 1 : 0}`)
+        .join(',');
+
+    if (pipeLayoutKey !== this.lastPipeLayoutKey || this.pipeGroup.children.length === 0) {
+      this.lastPipeLayoutKey = pipeLayoutKey;
       const activeTowerPos = this.coolingTowers.filter((c) => c.group.visible).map((c) => c.worldPos);
-      rebuildPlantPipeNetwork(this.pipeGroup, state.reactors, activeTowerPos, this.textures);
+      this.pipeHandles = rebuildPlantPipeNetwork(
+        this.pipeGroup,
+        state.reactors,
+        activeTowerPos,
+        this.textures,
+        this.pipeHandles
+      );
+    }
+
+    const colliderStateKey = state.reactors
+      .map((r) => `${r.uid}:${r.status}:${r.rebuildStage}:${Math.floor(r.debrisClearedPct / 10)}`)
+      .join('|');
+    if (colliderNeedsRebuild || colliderStateKey !== this.lastColliderStateKey) {
+      this.lastColliderStateKey = colliderStateKey;
+      this.rebuildActiveColliders(state);
     }
 
     this.pumpHouse.pumpUnits.forEach((u, idx) => {
@@ -850,8 +1030,14 @@ export class NuclearPlantWorld {
       this.controlRoom.scramButtonMesh.position.y = sel.scramActive ? 3.31 : 3.38;
 
       this.pumpHouse.statusLedMats.forEach((mat) => {
-        mat.color.setHex(sel.pumpActive ? 0x22c55e : 0xef4444);
-        mat.emissive.setHex(sel.pumpActive ? 0x22c55e : 0xef4444);
+        const hex =
+          !sel.pumpActive || sel.coolingState === 'critical_loss'
+            ? 0xef4444
+            : sel.coolingState === 'cavitation' || sel.coolingState === 'degraded'
+            ? 0xf59e0b
+            : 0x22c55e;
+        mat.color.setHex(hex);
+        mat.emissive.setHex(hex);
       });
 
       this.controlRoom.dialCovers.forEach((cover, gId) => {
@@ -868,13 +1054,21 @@ export class NuclearPlantWorld {
       this.setDialNeedle('reactor_stability', sel.stabilityPct / 100);
       this.setDialNeedle('generator_status', sel.generatorEngaged ? 0.65 : 0.05);
       this.setDialNeedle('maintenance_status', sel.maintenanceHealthPct / 100);
-      this.setDialNeedle('system_warnings', sel.status === 'critical' ? 0.95 : sel.status === 'warning' ? 0.65 : 0.15);
+      this.setDialNeedle('system_warnings', sel.crisisPhase >= 4 || sel.status === 'melted' ? 0.96 : sel.crisisPhase >= 2 ? 0.58 : 0.14);
     }
+  }
+
+  public getNearbySmokeFactor(): number {
+    return this.nearbySmokeFactor;
+  }
+
+  public getIsNearMelted(): boolean {
+    return this.isNearMelted;
   }
 
   private triggerMeltdownVisuals(padIndex: number, vis: ReactorVisualHandle) {
     const pad = REACTOR_PAD_POSITIONS[padIndex];
-    _vec3.set(pad[0], 10.5, pad[2]);
+    _vec3.set(pad[0], pad[1], pad[2]);
     this.particles.triggerMeltdownExplosion(_vec3);
     this.explosionLight.position.set(pad[0], 15, pad[2]);
     this.explosionFlash = 1.0;
@@ -1201,14 +1395,35 @@ export class NuclearPlantWorld {
     else if (this.simState.weather === 'fog') skyCol.lerp(new THREE.Color(0x7c8b99), 0.65);
     else if (this.simState.weather === 'snow') skyCol.lerp(new THREE.Color(0xaab8c8), 0.55);
 
+    let maxSmokeProximity = 0;
+    let nearMelted = false;
+    for (const r of this.simState.reactors) {
+      if (r.status === 'melted') {
+        const pad = REACTOR_PAD_POSITIONS[r.padIndex];
+        const dist = Math.hypot(this.camera.position.x - pad[0], this.camera.position.z - pad[2]);
+        if (dist < 38) {
+          nearMelted = true;
+          const stageScale = r.rebuildStage === 'structure' || r.rebuildStage === 'machinery' ? 0.35 : 1.0;
+          maxSmokeProximity = Math.max(maxSmokeProximity, (1 - dist / 38) * stageScale);
+        }
+      }
+    }
+    this.nearbySmokeFactor = maxSmokeProximity;
+    this.isNearMelted = nearMelted;
+
+    if (maxSmokeProximity > 0.01) {
+      skyCol.lerp(new THREE.Color(0x2a292b), maxSmokeProximity * 0.45);
+    }
+
     (this.scene.background as THREE.Color).copy(skyCol);
     this.fog.color.copy(skyCol);
-    this.fog.density =
+    const baseFog =
       this.simState.weather === 'fog'
         ? 0.0155
         : this.simState.weather === 'rain' || this.simState.weather === 'snow'
         ? 0.0085
         : 0.0036;
+    this.fog.density = baseFog + maxSmokeProximity * 0.022;
 
     this.sunLight.intensity = 0.28 + daylight * 1.95 * (this.simState.weather === 'clear' ? 1 : 0.55);
     this.sunLight.color.setHex(0xfff1d6).lerp(new THREE.Color(0xff9e6d), dusk * 0.7);
@@ -1217,10 +1432,11 @@ export class NuclearPlantWorld {
 
   private updateFirstPersonCameraAndMovement(dt: number, elapsedSec: number) {
     if (this.gamePhase === 'title') {
-      const a = elapsedSec * 0.14;
-      _targetPos.set(Math.cos(a) * 62, 24 + Math.sin(elapsedSec * 0.25) * 3.5, Math.sin(a) * 58 - 6);
+      // Strictly First-Person human-eye view inside Control Room looking north across SCADA console & yard
+      const swayX = Math.sin(elapsedSec * 0.16) * 1.4;
+      _targetPos.set(swayX, 3.72, 22.8);
       this.camera.position.lerp(_targetPos, 1 - Math.exp(-3 * dt));
-      this.camera.lookAt(0, 7, -10);
+      this.camera.lookAt(-swayX * 0.3, 3.2, 0);
       return;
     }
 
@@ -1343,25 +1559,25 @@ export class NuclearPlantWorld {
 
     // 2. Explosion flash & expanding shockwave rings
     if (this.explosionFlash > 0.01) {
-      this.explosionFlash = Math.max(0, this.explosionFlash - dt * 0.75);
-      this.explosionLight.intensity = this.explosionFlash * 220;
+      this.explosionFlash = Math.max(0, this.explosionFlash - dt * 0.48);
+      this.explosionLight.intensity = this.explosionFlash * 320;
     } else {
       this.explosionLight.intensity = 0;
     }
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       const sw = this.shockwaves[i];
       sw.age += dt;
-      const scale = 1 + sw.age * 28;
+      const scale = 1 + sw.age * 30;
       sw.mesh.scale.setScalar(scale);
       const mat = sw.mesh.material as THREE.MeshBasicMaterial;
-      mat.opacity = Math.max(0, 0.9 - sw.age * 0.65);
-      if (sw.age > 1.4) {
+      mat.opacity = Math.max(0, 0.9 - sw.age * 0.55);
+      if (sw.age > 1.65) {
         sw.mesh.visible = false;
         this.shockwaves.splice(i, 1);
       }
     }
 
-    // 3. Spin turbines, pump flywheels & blink warning lamps
+    // 3. Spin turbines, pump flywheels, animate cooling loops, crane & crisis warning lamps
     const activeReactors = this.simState.reactors;
     const avgRpm =
       activeReactors.length > 0
@@ -1380,6 +1596,37 @@ export class NuclearPlantWorld {
       }
     }
 
+    // Animated coolant / steam flow spheres along CatmullRomCurve3 pipe runs (zero allocation)
+    if (this.pipeHandles) {
+      const avgFlow =
+        activeReactors.length > 0
+          ? activeReactors.reduce((acc, r) => acc + (r.status === 'melted' ? 0 : r.primaryLoopFlowKgS), 0) /
+            activeReactors.length
+          : 0;
+      for (const node of this.pipeHandles.flowNodes) {
+        let flowSpeed = avgFlow / 1800;
+        if (node.reactorUid) {
+          const rMatch = activeReactors.find((r) => r.uid === node.reactorUid);
+          if (!rMatch || rMatch.status === 'melted') {
+            node.mesh.visible = false;
+            continue;
+          }
+          flowSpeed =
+            node.kind === 'cold'
+              ? rMatch.primaryLoopFlowKgS / 1500
+              : (rMatch.steamPressureBar / 70) * (rMatch.steamValvePct / 100) * 1.4;
+        }
+        if (flowSpeed <= 0.04) {
+          node.mesh.visible = false;
+          continue;
+        }
+        node.mesh.visible = true;
+        const u = (elapsedSec * Math.min(2.2, flowSpeed * 0.48) + node.phaseOffset) % 1;
+        node.curve.getPointAt(u, _vec3);
+        node.mesh.position.copy(_vec3);
+      }
+    }
+
     // Research server rack LED pulse & CAD turntable inspection rotation
     this.researchInstitute.serverLeds.forEach((led, i) => {
       led.emissiveIntensity = Math.sin(elapsedSec * 6 + i * 1.4) > 0 ? 1.8 : 0.4;
@@ -1389,25 +1636,57 @@ export class NuclearPlantWorld {
 
     const blink = Math.sin(elapsedSec * 5) > 0 ? 2.2 : 0.3;
     const critBlink = Math.sin(elapsedSec * 14) > 0 ? 3.2 : 0.2;
-    let anyCritical = false;
-    let anyWarning = false;
+    let highestPhase = 1;
+    let anyMelted = false;
 
     for (const r of activeReactors) {
+      if (r.crisisPhase > highestPhase) highestPhase = r.crisisPhase;
+      if (r.status === 'melted') anyMelted = true;
+
       const vis = this.reactorVisuals.get(r.uid);
       if (vis) {
         const mat = vis.beaconLight.material as THREE.MeshStandardMaterial;
-        mat.emissiveIntensity = r.status === 'critical' || r.status === 'melted' ? critBlink : blink;
+        mat.emissiveIntensity = r.crisisPhase >= 4 || r.status === 'melted' ? critBlink : blink;
+
+        if (r.crisisPhase >= 4 && r.status !== 'melted') {
+          vis.bayLightMat.color.setHex(0xef4444);
+          vis.bayLightMat.emissive.setHex(0xef4444);
+          vis.bayLightMat.emissiveIntensity = critBlink * 0.7;
+        } else if (r.crisisPhase === 3 && r.status !== 'melted') {
+          vis.bayLightMat.color.setHex(0xf59e0b);
+          vis.bayLightMat.emissive.setHex(0xf59e0b);
+          vis.bayLightMat.emissiveIntensity = 1.4;
+        } else {
+          vis.bayLightMat.color.setHex(0xe0f2fe);
+          vis.bayLightMat.emissive.setHex(0xbae6fd);
+          vis.bayLightMat.emissiveIntensity = 1.2;
+        }
+
+        if (r.status === 'melted' && r.rebuildActive) {
+          vis.cranePivot.rotation.y = Math.sin(elapsedSec * 0.55 + r.padIndex) * 0.85;
+        }
       }
-      if (r.status === 'critical' || r.status === 'melted') anyCritical = true;
-      if (r.status === 'warning') anyWarning = true;
     }
+
+    // Emergency floodlight dip / amber-red flicker during Phase 4 or post-meltdown
+    this.floodLights.forEach((pl, idx) => {
+      const baseInt = idx === 1 ? 40 : idx === 0 ? 34 : 25;
+      if (anyMelted || highestPhase >= 4) {
+        const flicker = 0.45 + 0.35 * Math.sin(elapsedSec * (9 + idx * 2.3));
+        pl.intensity = baseInt * flicker;
+        pl.color.setHex(idx === 1 || anyMelted ? 0xfca5a5 : 0xfde68a);
+      } else {
+        pl.intensity = baseInt;
+        pl.color.setHex(idx === 0 || idx === 2 ? 0xdbeafe : 0xe0f2fe);
+      }
+    });
 
     this.controlRoom.warningLamps.forEach((lamp, i) => {
       const mat = lamp.material as THREE.MeshStandardMaterial;
-      if (anyCritical && i >= 2) {
+      if (highestPhase >= 4 || anyMelted) {
         mat.emissive.setHex(0xef4444);
-        mat.emissiveIntensity = critBlink;
-      } else if ((anyWarning || anyCritical) && i < 2) {
+        mat.emissiveIntensity = i >= 2 ? critBlink : 2.0;
+      } else if (highestPhase >= 2 && i < highestPhase) {
         mat.emissive.setHex(0xf59e0b);
         mat.emissiveIntensity = 1.6;
       } else {
@@ -1416,7 +1695,7 @@ export class NuclearPlantWorld {
       }
     });
 
-    // 4. Particles (cooling tower steam + meltdown fire/smoke)
+    // 4. Particles (cooling towers, crisis venting, disaster smoke/dust, construction sparks)
     const totalThermalNorm = Math.min(
       1.6,
       activeReactors.reduce((acc, r) => acc + r.actualThermalPct / 100, 0) /
@@ -1432,16 +1711,21 @@ export class NuclearPlantWorld {
         }
       }
       for (const r of activeReactors) {
+        const pad = REACTOR_PAD_POSITIONS[r.padIndex];
+        _vec3.set(pad[0], 0, pad[2]);
         if (r.status === 'melted') {
-          const pad = REACTOR_PAD_POSITIONS[r.padIndex];
-          _vec3.set(pad[0], 10.5, pad[2]);
-          this.particles.spawnSteam(_vec3, 1.35, true);
+          this.particles.spawnDisasterSmokeAndDust(_vec3, r.rebuildStage);
+          if (r.rebuildActive) {
+            this.particles.spawnConstructionSparks(_vec3, r.rebuildStage);
+          }
+        } else if (r.crisisPhase >= 2 || r.emergencyReliefActive) {
+          this.particles.spawnCrisisVenting(_vec3, r.crisisPhase, r.emergencyReliefActive);
         }
       }
     }
     this.particles.update(dt, this.simState.weather);
 
-    // 5. Refresh 3D SCADA Monitors, Research Terminal Screen & Wall Upgrade Touchscreen (~5 Hz or when dirty)
+    // 5. Refresh 3D SCADA Monitors, Research Terminal Screen, Wall Upgrade Board & Rebuild Posts (~5 Hz)
     this.monitorRefreshAccum += dt;
     if (this.monitorRefreshAccum >= 0.2 || this.upgradeBoardDirty) {
       if (this.monitorRefreshAccum >= 0.2) {
@@ -1452,6 +1736,15 @@ export class NuclearPlantWorld {
         }
         drawResearchTerminalScreen(this.researchInstitute.screenCtx, this.simState);
         this.researchInstitute.screenTex.needsUpdate = true;
+        for (const r of activeReactors) {
+          if (r.status === 'melted') {
+            const vis = this.reactorVisuals.get(r.uid);
+            if (vis) {
+              drawRebuildSitePost(vis.rebuildPostCtx, r, this.simState.cash);
+              vis.rebuildPostTex.needsUpdate = true;
+            }
+          }
+        }
         this.upgradeBoardDirty = true;
       }
       if (this.upgradeBoardDirty) {
@@ -1536,7 +1829,13 @@ export class NuclearPlantWorld {
     for (const grp of this.pumpHouse.pumpCadSlots) disposeObject3D(grp);
     for (const py of this.gridPylons) disposeObject3D(py.cadSlotGroup);
     for (const va of this.vehicleAnchors) disposeObject3D(va);
-    this.reactorVisuals.forEach((rv) => disposeObject3D(rv.coreCadGroup));
+    this.reactorVisuals.forEach((rv) => {
+      disposeObject3D(rv.coreCadGroup);
+      rv.rebuildPostTex.dispose();
+    });
+    if (this.pipeHandles) {
+      for (const d of this.pipeHandles.disposeList) d.dispose();
+    }
     if (this.treeInstancedMesh) {
       if (!this.treeInstancedMesh.geometry.userData?.isSharedCache) this.treeInstancedMesh.geometry.dispose();
       const m = this.treeInstancedMesh.material;

@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  activateEmergencyCooling,
   buildReactorOnPad,
   buyGauge,
   buyPlantUpgrade,
   createInitialSimulationState,
+  normalizeSimulationState,
   repairReactor,
+  startRebuildStage,
   startResearch,
   stepSimulation,
   updateReactorControls,
   upgradeReactorCore,
 } from './sim/engine';
 import type {
+  CrisisPhase,
   GamePhase,
   ResearchTechId,
   SimulationState,
@@ -64,12 +68,9 @@ function loadSavedSimulation(): SimulationState | null {
   try {
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as SimulationState;
+    const parsed = JSON.parse(raw) as Partial<SimulationState>;
     if (!parsed || !Array.isArray(parsed.reactors) || parsed.reactors.length === 0) return null;
-    return {
-      ...parsed,
-      research: parsed.research ?? { completed: [], active: null },
-    };
+    return normalizeSimulationState(parsed);
   } catch {
     return null;
   }
@@ -99,6 +100,7 @@ export default function App() {
     createInitialCadSlotStatus()
   );
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [nearbySmokeFactor, setNearbySmokeFactor] = useState(0);
 
   const simRef = useRef<SimulationState>(simState);
   const phaseRef = useRef<GamePhase>(gamePhase);
@@ -162,6 +164,22 @@ export default function App() {
   const handleControlAction3D = useCallback(
     (action: string) => {
       audioRef.current?.unlock();
+      if (action.startsWith('rebuild_reactor:')) {
+        const padIndex = Number(action.split(':')[1]);
+        applySimMutation((prev) => {
+          const target = prev.reactors.find((r) => r.padIndex === padIndex && r.status === 'melted');
+          if (!target) return prev;
+          const next = startRebuildStage(prev, target.uid, false);
+          if (next !== prev) {
+            audioRef.current?.playPurchaseChime();
+          } else {
+            audioRef.current?.playTouchscreenBeep();
+          }
+          return next;
+        });
+        return;
+      }
+
       applySimMutation((prev) => {
         const sel = prev.reactors.find((r) => r.uid === prev.selectedReactorUid) ?? prev.reactors[0];
         if (!sel || sel.status === 'melted') return prev;
@@ -199,6 +217,18 @@ export default function App() {
         if (action === 'toggle_generator') {
           audioRef.current?.playSwitchClick(true);
           return updateReactorControls(prev, sel.uid, { generatorEngaged: !sel.generatorEngaged });
+        }
+        if (action === 'emergency_cooling') {
+          const next = activateEmergencyCooling(prev, sel.uid);
+          if (next !== prev) audioRef.current?.playEmergencyCoolingBurst();
+          else audioRef.current?.playTouchscreenBeep();
+          return next;
+        }
+        if (action === 'emergency_relief') {
+          audioRef.current?.playSwitchClick(true);
+          return updateReactorControls(prev, sel.uid, {
+            emergencyReliefActive: !sel.emergencyReliefActive,
+          });
         }
         if (action === 'scram') {
           audioRef.current?.playScramSlam();
@@ -301,11 +331,40 @@ export default function App() {
         simRef.current = next;
         world.syncWithSimulation(next);
 
-        const avgRpm =
-          next.reactors.reduce((acc, r) => acc + r.turbineRpm, 0) / Math.max(1, next.reactors.length);
-        const hasCritical = next.reactors.some((r) => r.status === 'critical');
-        const hasWarning = next.reactors.some((r) => r.status === 'warning');
-        audio.updateContinuous(dtSec, true, avgRpm, hasCritical, hasWarning);
+        const activeCount = Math.max(1, next.reactors.length);
+        const avgRpm = next.reactors.reduce((acc, r) => acc + r.turbineRpm, 0) / activeCount;
+        const avgPumpPct =
+          next.reactors.reduce(
+            (acc, r) => acc + (r.status !== 'melted' && r.pumpActive ? r.pumpSpeedPct : 0),
+            0
+          ) / activeCount;
+        const maxCavitationPct = next.reactors.reduce(
+          (acc, r) => Math.max(acc, r.status !== 'melted' ? r.pumpCavitationPct : 0),
+          0
+        );
+        const steamVentIntensity = next.reactors.reduce((acc, r) => {
+          if (r.status === 'melted') return acc;
+          const v = r.emergencyReliefActive ? 0.9 : r.crisisPhase >= 3 ? 0.55 : 0;
+          return Math.max(acc, v);
+        }, 0);
+        const highestCrisisPhase = next.reactors.reduce<CrisisPhase>(
+          (acc, r) => (r.crisisPhase > acc ? r.crisisPhase : acc),
+          1
+        );
+        const hasMelted = next.reactors.some((r) => r.status === 'melted');
+        const isRebuilding = next.reactors.some((r) => r.rebuildActive);
+
+        audio.updateContinuous(dtSec, {
+          isPlaying: true,
+          avgRpm,
+          avgPumpPct,
+          maxCavitationPct,
+          steamVentIntensity,
+          highestCrisisPhase,
+          hasMelted,
+          isNearMelted: world.getIsNearMelted(),
+          isRebuilding,
+        });
 
         if (next.meltdownCount > prevMeltdownsRef.current) {
           prevMeltdownsRef.current = next.meltdownCount;
@@ -322,6 +381,7 @@ export default function App() {
         if (uiSyncAccum >= 0.16) {
           uiSyncAccum = 0;
           setSimState(next);
+          setNearbySmokeFactor(world.getNearbySmokeFactor());
         }
       }
     );
@@ -351,7 +411,9 @@ export default function App() {
     prevMeltdownsRef.current = 0;
     prevResearchDoneRef.current = 0;
     simRef.current = fresh;
+    worldRef.current?.syncWithSimulation(fresh, true);
     setSimState(fresh);
+    setNearbySmokeFactor(0);
     setResearchOpen(false);
     setGamePhase('playing');
     worldRef.current?.spawnInsideControlRoom();
@@ -368,7 +430,9 @@ export default function App() {
     prevMeltdownsRef.current = saved.meltdownCount;
     prevResearchDoneRef.current = saved.research.completed.length;
     simRef.current = saved;
+    worldRef.current?.syncWithSimulation(saved, true);
     setSimState(saved);
+    setNearbySmokeFactor(0);
     setResearchOpen(false);
     setGamePhase('playing');
     worldRef.current?.spawnInsideControlRoom();
@@ -397,7 +461,17 @@ export default function App() {
         }
         if (phaseRef.current === 'playing') {
           setGamePhase('paused');
-          audioRef.current?.updateContinuous(0, false, 0, false, false);
+          audioRef.current?.updateContinuous(0, {
+            isPlaying: false,
+            avgRpm: 0,
+            avgPumpPct: 0,
+            maxCavitationPct: 0,
+            steamVentIntensity: 0,
+            highestCrisisPhase: 1,
+            hasMelted: false,
+            isNearMelted: false,
+            isRebuilding: false,
+          });
         } else if (phaseRef.current === 'paused') {
           setGamePhase('playing');
         }
@@ -443,6 +517,7 @@ export default function App() {
           muted={muted}
           pointerLocked={pointerLocked}
           hoverHint={hoverHint}
+          nearbySmokeFactor={nearbySmokeFactor}
           onSelectReactor={(uid) => {
             audioRef.current?.playSwitchClick(false);
             applySimMutation((prev) => ({ ...prev, selectedReactorUid: uid }));
@@ -452,6 +527,22 @@ export default function App() {
             if (patch.scramActive !== undefined) audioRef.current?.playScramSlam();
             else audioRef.current?.playSwitchClick(false);
             applySimMutation((prev) => updateReactorControls(prev, uid, patch));
+          }}
+          onActivateEmergencyCooling={(uid) => {
+            audioRef.current?.unlock();
+            applySimMutation((prev) => {
+              const next = activateEmergencyCooling(prev, uid);
+              if (next !== prev) audioRef.current?.playEmergencyCoolingBurst();
+              return next;
+            });
+          }}
+          onStartRebuildStage={(uid, autoChain) => {
+            audioRef.current?.unlock();
+            applySimMutation((prev) => {
+              const next = startRebuildStage(prev, uid, autoChain);
+              if (next !== prev) audioRef.current?.playPurchaseChime();
+              return next;
+            });
           }}
           onSetTimeSpeed={(speed) => {
             audioRef.current?.playSwitchClick(false);
@@ -480,11 +571,17 @@ export default function App() {
             setResearchOpen(false);
             setModelStudioOpen(false);
             setGamePhase('paused');
-            audioRef.current?.updateContinuous(0, false, 0, false, false);
-          }}
-          onRepairReactor={(uid) => {
-            audioRef.current?.playPurchaseChime();
-            applySimMutation((prev) => repairReactor(prev, uid));
+            audioRef.current?.updateContinuous(0, {
+              isPlaying: false,
+              avgRpm: 0,
+              avgPumpPct: 0,
+              maxCavitationPct: 0,
+              steamVentIntensity: 0,
+              highestCrisisPhase: 1,
+              hasMelted: false,
+              isNearMelted: false,
+              isRebuilding: false,
+            });
           }}
           onOpenModelStudio={() => {
             audioRef.current?.unlock();

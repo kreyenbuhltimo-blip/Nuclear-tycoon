@@ -157,11 +157,11 @@ export const MODEL_SLOTS: Record<ModelSlotId, SlotMetadata> = {
   },
   plaza_monument: {
     id: 'plaza_monument',
-    label: 'Vorplatz-Großskulptur',
+    label: 'Vorplatz-Ausstellungsmodell',
     locationLabel: 'Außenbereich · Süd-Vorplatz',
-    targetHeightMeters: 5.4,
-    maxFootprintMeters: 5.8,
-    description: 'Vollskaliger Ausstellungsstand direkt vor dem Kontrollzentrum.',
+    targetHeightMeters: 3.4,
+    maxFootprintMeters: 4.2,
+    description: 'Maßstabsgetreues PWR-Schnittmodell auf dem eingefassten Besuchersockel vor dem Kontrollzentrum.',
   },
 };
 
@@ -567,10 +567,11 @@ export const DEFAULT_SLOT_ASSIGNMENTS: Record<ModelSlotId, SlotAssignment | null
   ),
   plaza_monument: makeDefault(
     'plaza_monument',
-    'cad_steam_turbine',
-    'Low-Poly Dampfturbine (5-stufig)',
-    '/models/axial_steam_turbine.stl',
-    'copper_bronze'
+    'cad_reactor_pwr',
+    'Reaktorkern-Set: PWR',
+    '/models/reactor_pwr.stl',
+    'copper_bronze',
+    'OpenCAD'
   ),
 };
 

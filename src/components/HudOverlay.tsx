@@ -1,11 +1,18 @@
 import React, { useState } from 'react';
-import { Volume2, VolumeX, Pause, ChevronDown, ChevronUp, Lock, Unlock, FlaskConical, Box } from 'lucide-react';
+import { Volume2, VolumeX, Pause, ChevronDown, ChevronUp, Lock, Unlock, FlaskConical, Box, AlertTriangle, Droplets, Hammer } from 'lucide-react';
 import type {
+  CrisisPhase,
   ReactorInstance,
   SimulationState,
   WeatherMode,
 } from '../sim/types';
 import { REACTOR_SPECS, RESEARCH_TECHS } from '../sim/catalog';
+import {
+  CRISIS_PHASE_INFO,
+  REBUILD_STAGE_META,
+  REBUILD_STAGE_ORDER,
+  getRebuildStageCost,
+} from '../sim/engine';
 import { ShopDrawers } from './ShopDrawers';
 
 interface HudOverlayProps {
@@ -13,6 +20,7 @@ interface HudOverlayProps {
   muted: boolean;
   pointerLocked: boolean;
   hoverHint: string | null;
+  nearbySmokeFactor: number;
   onSelectReactor: (uid: string) => void;
   onControlPatch: (
     uid: string,
@@ -27,16 +35,33 @@ interface HudOverlayProps {
         | 'generatorEngaged'
         | 'scramActive'
         | 'autoControlEnabled'
+        | 'emergencyReliefActive'
       >
     >
   ) => void;
+  onActivateEmergencyCooling: (uid: string) => void;
+  onStartRebuildStage: (uid: string, autoChain: boolean) => void;
   onSetTimeSpeed: (speed: 0 | 1 | 2 | 4) => void;
   onSetWeather: (weather: WeatherMode) => void;
   onTogglePointerLock: () => void;
   onToggleMute: () => void;
   onOpenPause: () => void;
-  onRepairReactor: (uid: string) => void;
   onOpenModelStudio: () => void;
+}
+
+function getCrisisBadgeStyle(phase: CrisisPhase): string {
+  switch (phase) {
+    case 5:
+      return 'bg-[#360d11]/95 border-red-500 text-red-200';
+    case 4:
+      return 'bg-[#361012]/95 border-red-500 text-red-200';
+    case 3:
+      return 'bg-[#331b0a]/95 border-orange-500 text-orange-200';
+    case 2:
+      return 'bg-[#29200b]/95 border-amber-500 text-amber-200';
+    default:
+      return 'bg-[#0b1f17]/90 border-emerald-600/60 text-emerald-300';
+  }
 }
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -44,14 +69,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   muted,
   pointerLocked,
   hoverHint,
+  nearbySmokeFactor,
   onSelectReactor,
   onControlPatch,
+  onActivateEmergencyCooling,
+  onStartRebuildStage,
   onSetTimeSpeed,
   onSetWeather,
   onTogglePointerLock,
   onToggleMute,
   onOpenPause,
-  onRepairReactor,
   onOpenModelStudio,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
@@ -91,8 +118,33 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     .toString()
     .padStart(2, '0');
 
+  const phaseInfo = CRISIS_PHASE_INFO[selected.crisisPhase];
+  const activeRebuildStage = selected.rebuildStage === 'none' ? 'demolish' : selected.rebuildStage;
+  const currentStageMeta = REBUILD_STAGE_META[activeRebuildStage];
+  const currentStageCost =
+    selected.rebuildProgressPct > 0 ? 0 : getRebuildStageCost(rSpec, activeRebuildStage);
+  const totalRemainingRebuildCost = REBUILD_STAGE_ORDER.slice(
+    REBUILD_STAGE_ORDER.indexOf(activeRebuildStage)
+  ).reduce((acc, st, idx) => {
+    if (idx === 0 && selected.rebuildProgressPct > 0) return acc;
+    return acc + getRebuildStageCost(rSpec, st);
+  }, 0);
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 md:p-4">
+      {/* First-Person Disaster Smoke / Ash Visibility Vignette near destroyed buildings */}
+      {nearbySmokeFactor > 0.02 && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none transition-opacity duration-200"
+          style={{
+            opacity: Math.min(0.65, nearbySmokeFactor * 0.72),
+            background:
+              'radial-gradient(circle at 50% 45%, rgba(28, 25, 23, 0.15) 15%, rgba(20, 18, 17, 0.72) 85%)',
+          }}
+        />
+      )}
+
       {/* Subtle First-Person Crosshair */}
       <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
         <div
@@ -105,7 +157,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* TOP PERIMETER BAR */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
         {/* Top-Left: Economy, Active Reactor & Active Research */}
         <div className="flex flex-col gap-1.5 pointer-events-auto">
           <div className="flex flex-wrap items-center gap-4 px-3.5 py-2 bg-[#0c1017]/90 border border-[#2a3444] rounded shadow-lg">
@@ -144,9 +196,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {sim.reactors.map((r) => {
               const isSel = r.uid === selected.uid;
               const statusTone =
-                r.status === 'melted' || r.status === 'critical'
+                r.status === 'melted' || r.crisisPhase >= 4
                   ? 'border-red-500 text-red-300'
-                  : r.status === 'warning'
+                  : r.crisisPhase === 3
+                  ? 'border-orange-500 text-orange-300'
+                  : r.crisisPhase === 2
                   ? 'border-amber-500 text-amber-300'
                   : isSel
                   ? 'border-amber-400 text-white'
@@ -160,7 +214,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                     isSel ? 'bg-[#1b2432]' : 'bg-[#0c1017]/90 hover:bg-[#161e2b]'
                   } ${statusTone}`}
                 >
-                  {r.name} · {r.electricOutputMw}MW
+                  {r.name} · {r.status === 'melted' ? `P5 BAU ${Math.round(r.rebuildProgressPct)}%` : `${r.electricOutputMw}MW`}
                 </button>
               );
             })}
@@ -250,13 +304,44 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       </div>
 
-      {/* NON-BLOCKING CENTER WARNING / EVENT / HOVER PROMPT */}
-      <div className="flex flex-col items-center gap-1.5 pointer-events-none">
+      {/* NON-BLOCKING CENTER CRISIS / EVENT / HOVER PROMPT */}
+      <div className="relative z-10 flex flex-col items-center gap-1.5 pointer-events-none">
+        {(selected.crisisPhase >= 2 || selected.status === 'melted') && (
+          <div
+            className={`px-4 py-1.5 border rounded shadow-lg text-xs font-mono-tabular flex flex-wrap items-center gap-3 ${getCrisisBadgeStyle(
+              selected.crisisPhase
+            )}`}
+          >
+            <span className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {phaseInfo.label}
+            </span>
+            {selected.crisisCause && <span className="opacity-90">{selected.crisisCause}</span>}
+            {selected.status !== 'melted' && selected.crisisEtaSec !== null && (
+              <span className="font-bold text-white">
+                ETA: {Math.ceil(selected.crisisEtaSec)}s
+              </span>
+            )}
+            {selected.status !== 'melted' && (
+              <span className="opacity-85">
+                Eskalation: {Math.round(selected.crisisProgress * 100)}%
+              </span>
+            )}
+          </div>
+        )}
+
+        {selected.coolingFaultMessage && selected.status !== 'melted' && (
+          <div className="px-3.5 py-1 bg-[#1e1509]/95 border border-amber-500/80 text-amber-200 text-xs font-mono-tabular rounded shadow">
+            Kühlkreis: {selected.coolingFaultMessage}
+          </div>
+        )}
+
         {sim.lastWarningBanner && (
           <div className="px-4 py-1.5 bg-[#2a0e12]/95 border border-red-500 text-red-200 text-xs font-mono-tabular font-semibold rounded shadow-lg">
             {sim.lastWarningBanner}
           </div>
         )}
+
         {sim.activeEvents.map((ev) => (
           <div
             key={ev.id}
@@ -269,6 +354,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             {ev.title}: {ev.message} ({Math.ceil(ev.remainingSec)}s)
           </div>
         ))}
+
         {hoverHint && (
           <div className="px-3.5 py-1 bg-[#0c1017]/95 border border-amber-500/80 text-amber-300 text-xs font-mono-tabular rounded shadow">
             {hoverHint}
@@ -277,7 +363,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       </div>
 
       {/* COLLAPSIBLE BOTTOM CONTROL DOCK */}
-      <div className="w-full max-w-[1060px] mx-auto flex flex-col items-center">
+      <div className="relative z-10 w-full max-w-[1140px] mx-auto flex flex-col items-center">
         {!dockCollapsed && (
           <ShopDrawers
             open={gaugesOpen}
@@ -298,7 +384,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
         {!dockCollapsed && (
           <div className="w-full bg-[#0c1017]/95 border border-[#2b3545] rounded shadow-2xl p-3 pointer-events-auto">
-            {/* Telemetry Strip + In-World Navigation Reminder + Read-Only Gauges Toggle */}
+            {/* Telemetry Strip + Multi-Loop Cooling Summary + Instrument Drawer Toggle */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#202938]">
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular">
                 <span className="font-semibold text-slate-100">{selected.name}</span>
@@ -312,25 +398,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <span className={hasPressureGauge ? 'text-slate-200' : 'text-slate-500'}>
                   Druck: {hasPressureGauge ? `${selected.steamPressureBar.toFixed(0)} bar` : 'Gesperrt'}
                 </span>
+                <span
+                  className={
+                    selected.coolingState === 'critical_loss'
+                      ? 'text-red-400 font-semibold'
+                      : selected.coolingState === 'cavitation' || selected.coolingState === 'degraded'
+                      ? 'text-amber-400'
+                      : 'text-cyan-300'
+                  }
+                >
+                  Kühlung: {Math.round(selected.coolingEfficiencyPct)}% · Primär {selected.primaryLoopFlowKgS}kg/s · Kond {Math.round(selected.condenserTempC)}°C
+                  {selected.pumpCavitationPct > 10 ? ` · Kav ${Math.round(selected.pumpCavitationPct)}%` : ''}
+                </span>
                 {hasWarnGauge && (
                   <span
                     className={
-                      selected.status === 'critical' || selected.status === 'melted'
+                      selected.crisisPhase >= 4 || selected.status === 'melted'
                         ? 'text-red-400 font-bold'
-                        : selected.status === 'warning'
+                        : selected.crisisPhase >= 2
                         ? 'text-amber-400 font-semibold'
                         : 'text-emerald-400'
                     }
                   >
-                    [{selected.status.toUpperCase()}]
+                    [{phaseInfo.shortLabel}]
                   </span>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <span className="hidden lg:inline text-[11px] font-mono-tabular text-slate-400">
-                  Ausbau: 3D-Tafel Kontrollraum · Forschung: Ost-Institut
-                </span>
                 <button
                   type="button"
                   onClick={onOpenModelStudio}
@@ -353,23 +448,80 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
 
-            {/* Direct Manual Plant Controls */}
+            {/* Direct Manual Plant Controls OR 4-Phase Visible Reconstruction Panel */}
             {selected.status === 'melted' ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 py-1">
-                <div className="text-xs text-red-300 font-medium">
-                  Dieser Reaktor hat eine Kernschmelze erlitten und ist außer Betrieb.
+              <div className="flex flex-col gap-2.5 py-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-red-300 flex items-center gap-1.5">
+                      <Hammer className="w-3.5 h-3.5 text-amber-400" />
+                      Gebäudezerstörung (Phase 5) — Sichtbarer Wiederaufbau in 4 Bauphasen
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Aktuelle Phase: <span className="text-amber-300 font-medium">{currentStageMeta.title}</span> — {currentStageMeta.subtitle}
+                    </div>
+                  </div>
+                  <div className="text-xs font-mono-tabular text-slate-300">
+                    Trümmer geräumt: <span className="text-amber-300 font-semibold">{Math.round(selected.debrisClearedPct)}%</span>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={sim.cash < Math.round(rSpec.buildCost * 0.65)}
-                  onClick={() => onRepairReactor(selected.uid)}
-                  className="px-4 py-2 text-xs font-bold bg-red-600 hover:bg-red-500 disabled:bg-[#1f2530] disabled:text-slate-500 text-white rounded cursor-pointer disabled:cursor-not-allowed"
-                >
-                  Dekontaminieren &amp; Wiederaufbau (${Math.round(rSpec.buildCost * 0.65).toLocaleString('en-US')})
-                </button>
+
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                  {REBUILD_STAGE_ORDER.map((st, idx) => {
+                    const currentIdx = REBUILD_STAGE_ORDER.indexOf(activeRebuildStage);
+                    const done = selected.rebuildStage !== 'none' && idx < currentIdx;
+                    const active = st === activeRebuildStage && selected.rebuildActive;
+                    const isCurrent = st === activeRebuildStage;
+                    return (
+                      <div
+                        key={st}
+                        className={`px-2.5 py-1.5 rounded border text-[11px] font-mono-tabular ${
+                          done
+                            ? 'bg-emerald-950/60 border-emerald-600/60 text-emerald-300'
+                            : active
+                            ? 'bg-amber-950/60 border-amber-500 text-amber-200'
+                            : isCurrent
+                            ? 'bg-[#171d29] border-amber-500/50 text-slate-200'
+                            : 'bg-[#10151e] border-[#252f3f] text-slate-500'
+                        }`}
+                      >
+                        <div className="font-semibold truncate">{REBUILD_STAGE_META[st].title}</div>
+                        <div className="mt-1 h-1.5 w-full bg-[#090c12] rounded overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${done ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                            style={{ width: `${done ? 100 : isCurrent ? Math.round(selected.rebuildProgressPct) : 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={selected.rebuildActive || sim.cash < currentStageCost}
+                    onClick={() => onStartRebuildStage(selected.uid, false)}
+                    className="px-3.5 py-2 text-xs font-semibold bg-[#1d2738] hover:bg-[#27354c] disabled:bg-[#171c26] disabled:text-slate-500 text-amber-300 border border-amber-500/50 rounded cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {selected.rebuildActive
+                      ? `Bauphase läuft (${Math.round(selected.rebuildProgressPct)}%)`
+                      : `Aktuelle Phase starten ($${currentStageCost.toLocaleString('en-US')})`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(selected.rebuildActive && selected.rebuildAutoChain) || sim.cash < currentStageCost}
+                    onClick={() => onStartRebuildStage(selected.uid, true)}
+                    className="px-4 py-2 text-xs font-bold bg-amber-500 hover:bg-amber-400 disabled:bg-[#1f2530] disabled:text-slate-500 text-slate-950 rounded cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {selected.rebuildActive && selected.rebuildAutoChain
+                      ? 'Vollständiger Wiederaufbau läuft...'
+                      : `Kompletten Wiederaufbau starten ($${totalRemainingRebuildCost.toLocaleString('en-US')})`}
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 items-center">
+              <div className="grid grid-cols-2 md:grid-cols-7 gap-2.5 items-center">
                 {/* 1. Control Rods / Reactor Power */}
                 <div className="col-span-2 md:col-span-1 flex flex-col gap-1">
                   <div className="flex justify-between text-[11px] font-mono-tabular">
@@ -472,7 +624,45 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </button>
                 </div>
 
-                {/* 5. Optional Automation Switch */}
+                {/* 5. Emergency Coolant & Steam Relief */}
+                <div className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    disabled={selected.emergencyCoolantSec > 0 || selected.emergencyCoolantCooldownSec > 0}
+                    onClick={() => onActivateEmergencyCooling(selected.uid)}
+                    className={`w-full py-1 px-2 text-[11px] font-semibold rounded border cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-1 ${
+                      selected.emergencyCoolantSec > 0
+                        ? 'bg-cyan-600 border-cyan-300 text-slate-950'
+                        : selected.emergencyCoolantCooldownSec > 0
+                        ? 'bg-[#131822] border-[#242c3a] text-slate-500'
+                        : 'bg-cyan-950/80 hover:bg-cyan-900/80 border-cyan-500/70 text-cyan-200'
+                    }`}
+                  >
+                    <Droplets className="w-3 h-3 shrink-0" />
+                    {selected.emergencyCoolantSec > 0
+                      ? `Notkühlung ${Math.ceil(selected.emergencyCoolantSec)}s`
+                      : selected.emergencyCoolantCooldownSec > 0
+                      ? `Bereit ${Math.ceil(selected.emergencyCoolantCooldownSec)}s`
+                      : 'Bor-Notkühlung'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onControlPatch(selected.uid, {
+                        emergencyReliefActive: !selected.emergencyReliefActive,
+                      })
+                    }
+                    className={`w-full py-1 px-2 text-[11px] font-semibold rounded border cursor-pointer ${
+                      selected.emergencyReliefActive
+                        ? 'bg-amber-600 border-amber-400 text-slate-950'
+                        : 'bg-[#18202c] hover:bg-[#222d3f] border-[#324055] text-slate-300'
+                    }`}
+                  >
+                    Ablass: {selected.emergencyReliefActive ? 'OFFEN' : 'ZU'}
+                  </button>
+                </div>
+
+                {/* 6. Optional Automation Switch */}
                 <div className="flex flex-col gap-1">
                   <button
                     type="button"
@@ -501,7 +691,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   </div>
                 </div>
 
-                {/* 6. Emergency SCRAM */}
+                {/* 7. Emergency SCRAM */}
                 <div>
                   <button
                     type="button"

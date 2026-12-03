@@ -108,14 +108,21 @@ export const GaugeCard: React.FC<GaugeCardProps> = ({
       tone = reactor.coreStressPct >= 80 ? 'critical' : reactor.coreStressPct >= 50 ? 'warning' : 'normal';
       break;
     case 'cooling_efficiency':
-      valueText = `${Math.round(reactor.coolingEfficiencyPct)} %`;
+      valueText = `${Math.round(reactor.coolingEfficiencyPct)} %${
+        reactor.coolingState === 'cavitation' ? ' (KAV)' : reactor.coolingState === 'critical_loss' ? ' (VERLUST)' : ''
+      }`;
       fraction = reactor.coolingEfficiencyPct / 100;
-      tone = reactor.coolingEfficiencyPct < 35 ? 'critical' : reactor.coolingEfficiencyPct < 60 ? 'warning' : 'normal';
+      tone =
+        reactor.coolingState === 'critical_loss' || reactor.coolingEfficiencyPct < 35
+          ? 'critical'
+          : reactor.coolingState === 'cavitation' || reactor.coolingEfficiencyPct < 65
+          ? 'warning'
+          : 'normal';
       break;
     case 'coolant_flow':
       valueText = `${reactor.coolantFlowKgS} kg/s`;
       fraction = reactor.coolantFlowKgS / 4200;
-      tone = !reactor.pumpActive ? 'critical' : reactor.coolantFlowKgS < 900 ? 'warning' : 'normal';
+      tone = !reactor.pumpActive ? 'critical' : reactor.pumpCavitationPct > 25 ? 'warning' : 'normal';
       break;
     case 'steam_pressure':
       valueText = `${reactor.steamPressureBar.toFixed(1)} bar`;
@@ -135,19 +142,30 @@ export const GaugeCard: React.FC<GaugeCardProps> = ({
     case 'system_warnings':
       valueText =
         reactor.status === 'melted'
-          ? 'KERNSCHMELZE'
-          : reactor.status === 'critical'
-          ? `ALARM (${(7.5 - reactor.meltdownTimerSec).toFixed(1)}s)`
-          : reactor.status === 'warning'
-          ? 'WARNUNG'
+          ? reactor.rebuildActive
+            ? `BAU ${Math.round(reactor.rebuildProgressPct)}%`
+            : 'KATASTROPHE (P5)'
+          : reactor.crisisPhase === 4
+          ? `PHASE 4 (${reactor.crisisEtaSec !== null ? `${Math.ceil(reactor.crisisEtaSec)}s` : 'KRITISCH'})`
+          : reactor.crisisPhase === 3
+          ? 'PHASE 3 STÖRUNG'
+          : reactor.crisisPhase === 2
+          ? 'PHASE 2 WARNUNG'
           : reactor.status === 'scram'
           ? 'SCRAM AKTIV'
-          : 'NOMINAL';
-      fraction = reactor.status === 'critical' || reactor.status === 'melted' ? 1 : reactor.status === 'warning' ? 0.65 : 0.15;
+          : 'PHASE 1 NOMINAL';
+      fraction =
+        reactor.status === 'melted' || reactor.crisisPhase === 4
+          ? 1
+          : reactor.crisisPhase === 3
+          ? 0.72
+          : reactor.crisisPhase === 2
+          ? 0.42
+          : 0.14;
       tone =
-        reactor.status === 'critical' || reactor.status === 'melted'
+        reactor.status === 'melted' || reactor.crisisPhase >= 4
           ? 'critical'
-          : reactor.status === 'warning'
+          : reactor.crisisPhase >= 2
           ? 'warning'
           : 'normal';
       break;
