@@ -1,10 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { GamePhase, GaugeId, ReactorInstance, ReactorTypeId, SimulationState } from '../sim/types';
+import type { GamePhase, GaugeId, SimulationState } from '../sim/types';
 import { REACTOR_SPECS } from '../sim/catalog';
 import {
   createProceduralTextures,
-  createSignTexture,
   drawControlMonitorScreen,
   drawControlUpgradeBoard,
   drawRebuildSitePost,
@@ -13,19 +12,6 @@ import {
   type UpgradeBoardHitbox,
   type UpgradeBoardTab,
 } from './textures';
-import {
-  createLowPolyMaterial,
-  disposeObject3D,
-  loadAndNormalizeCadModel,
-  loadSharedNormalizedStlGeometry,
-} from './modelLoader';
-import {
-  MODEL_SLOTS,
-  REACTOR_CORE_STL_URLS,
-  type ModelFinishId,
-  type ModelSlotId,
-  type SlotAssignment,
-} from './modelCatalog';
 import {
   buildControlRoomBuilding,
   buildCoolingTower,
@@ -54,20 +40,11 @@ const _right = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _dummy = new THREE.Object3D();
 
-export interface SlotStatusUpdate {
-  loading: boolean;
-  error: string | null;
-  triangleCount?: number;
-  sizeMeters?: { x: number; y: number; z: number };
-}
-
 export interface WorldCallbacks {
   onSelectReactor: (uid: string) => void;
   onControlAction: (action: string) => void;
   onUpgradeBoardAction: (action: UpgradeBoardHitbox['action']) => void;
   onOpenResearchTerminal: () => void;
-  onOpenModelStudio: () => void;
-  onModelSlotStatus: (slotId: ModelSlotId, status: SlotStatusUpdate) => void;
   onDoorToggle: (isOpen: boolean) => void;
   onHoverHint: (label: string | null) => void;
   onPointerLockChange: (locked: boolean) => void;
@@ -91,24 +68,17 @@ export class NuclearPlantWorld {
   private reactorVisuals = new Map<string, ReactorVisualHandle>();
   private coolingTowers: {
     group: THREE.Group;
-    proceduralGroup: THREE.Group;
-    cadSlotGroup: THREE.Group;
     steamAnchor: THREE.Vector3;
-    defaultSteamY: number;
     worldPos: THREE.Vector3;
   }[] = [];
   private turbineHall: ReturnType<typeof buildTurbineHallAndMachinery>;
   private pumpHouse: ReturnType<typeof buildPumpHouse>;
   private researchInstitute: ResearchInstituteHandle;
   private controlRoom: ControlRoomVisualHandle;
-  private plazaAnchor: THREE.Group;
-  private plazaInteractables: THREE.Object3D[] = [];
-  private slotLoadToken = new Map<ModelSlotId, number>();
-  private gridPylons: { group: THREE.Group; proceduralGroup: THREE.Group; cadSlotGroup: THREE.Group }[] = [];
+  private gridPylons: { group: THREE.Group }[] = [];
   private treeInstancedMesh: THREE.InstancedMesh | null = null;
-  private treeFallbackGeo: THREE.BufferGeometry | null = null;
-  private treeFallbackMat: THREE.MeshStandardMaterial | null = null;
-  private vehicleAnchors: THREE.Group[] = [];
+  private treeGeo: THREE.BufferGeometry | null = null;
+  private treeMat: THREE.MeshStandardMaterial | null = null;
   private pipeGroup: THREE.Group;
   private pipeHandles?: PipeNetworkHandles;
   private neighborScorchMeshes: THREE.Mesh[] = [];
@@ -296,66 +266,8 @@ export class NuclearPlantWorld {
       const wp = new THREE.Vector3(tx, ty, tz);
       this.coolingTowers.push({
         group: ct.group,
-        proceduralGroup: ct.proceduralGroup,
-        cadSlotGroup: ct.cadSlotGroup,
         steamAnchor: ct.steamAnchor.clone().add(wp),
-        defaultSteamY: ct.steamAnchor.y,
         worldPos: wp,
-      });
-    }
-
-    // Outdoor South Plaza CAD Showcase Plinth (15.5, 0, 32.5)
-    const plazaMat = new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      map: this.textures.concreteMap,
-      roughness: 0.85,
-    });
-    const plazaBase = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.6, 6.6), plazaMat);
-    plazaBase.position.set(15.5, 0.3, 32.5);
-    plazaBase.receiveShadow = true;
-    plazaBase.castShadow = !this.isSoftwareGl;
-    this.scene.add(plazaBase);
-    this.colliders.push({
-      minX: 15.5 - 3.35,
-      maxX: 15.5 + 3.35,
-      minZ: 32.5 - 3.35,
-      maxZ: 32.5 + 3.35,
-      minY: 0,
-      maxY: 4.5,
-    });
-    const plazaSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.2, 0.7),
-      new THREE.MeshBasicMaterial({ map: createSignTexture('3D-CAD AUSSTELLUNG', 'PRINTABLES / STL IMPORT', '#f59e0b') })
-    );
-    plazaSign.position.set(15.5, 0.35, 35.84);
-    plazaSign.userData.controlAction = 'open_model_studio';
-    plazaSign.userData.label = '3D-CAD & Printables Studio öffnen';
-    this.scene.add(plazaSign);
-    this.plazaInteractables.push(plazaSign);
-
-    this.plazaAnchor = new THREE.Group();
-    this.plazaAnchor.position.set(15.5, 0.62, 32.5);
-    this.scene.add(this.plazaAnchor);
-
-    // Outdoor Yard Service Vehicles (3 low-poly utility trucks grounded on apron away from doors/paths)
-    const vehicleSpots: [number, number, number, number][] = [
-      [-11.5, 0, 33.5, 0.35],
-      [-19.0, 0, 12.5, -0.7],
-      [25.0, 0, 3.0, 2.1],
-    ];
-    for (const [vx, vy, vz, rotY] of vehicleSpots) {
-      const anchor = new THREE.Group();
-      anchor.position.set(vx, vy, vz);
-      anchor.rotation.y = rotY;
-      this.scene.add(anchor);
-      this.vehicleAnchors.push(anchor);
-      this.colliders.push({
-        minX: vx - 2.1,
-        maxX: vx + 2.1,
-        minZ: vz - 1.5,
-        maxZ: vz + 1.5,
-        minY: 0,
-        maxY: 3.2,
       });
     }
 
@@ -460,7 +372,6 @@ export class NuclearPlantWorld {
       ...this.controlRoom.interactables,
       ...this.pumpHouse.interactables,
       ...this.researchInstitute.interactables,
-      ...this.plazaInteractables,
       ...this.doorInteractables,
       ...reactorInteractables,
     ];
@@ -486,196 +397,6 @@ export class NuclearPlantWorld {
         // 'structure' or 'machinery': active construction enclosure
         this.colliders.push(...vis.intactColliders, vis.corePitCollider);
       }
-    }
-  }
-
-  private async loadReactorCoreStl(typeId: ReactorTypeId, vis: ReactorVisualHandle) {
-    const finishByType: Record<ReactorTypeId, ModelFinishId> = {
-      PWR: 'industrial_steel',
-      BWR: 'industrial_steel',
-      PHWR: 'copper_bronze',
-      RBMK: 'print_pla_slate',
-      VVER: 'industrial_steel',
-      AGR: 'reinforced_concrete',
-    };
-    try {
-      const geom = await loadSharedNormalizedStlGeometry(REACTOR_CORE_STL_URLS[typeId], 6.0, 6.4, true, 1.0);
-      if (this.disposed) return;
-      while (vis.coreCadGroup.children.length > 0) {
-        const ch = vis.coreCadGroup.children[0];
-        vis.coreCadGroup.remove(ch);
-        disposeObject3D(ch);
-      }
-      const mesh = new THREE.Mesh(geom, createLowPolyMaterial(finishByType[typeId], this.textures));
-      mesh.castShadow = !this.isSoftwareGl;
-      mesh.receiveShadow = true;
-      vis.coreCadGroup.add(mesh);
-      vis.coreCadGroup.visible = true;
-      vis.coreProceduralGroup.visible = false;
-    } catch {
-      // Keep procedural fallback visible if STL fails
-    }
-  }
-
-  public async applySlotAssignment(slotId: ModelSlotId, assignment: SlotAssignment | null) {
-    const token = (this.slotLoadToken.get(slotId) ?? 0) + 1;
-    this.slotLoadToken.set(slotId, token);
-
-    const clearGroup = (grp: THREE.Group) => {
-      while (grp.children.length > 0) {
-        const ch = grp.children[0];
-        grp.remove(ch);
-        disposeObject3D(ch);
-      }
-    };
-
-    const restoreOverrideList = (cadSlots: THREE.Group[], procGroups: THREE.Group[]) => {
-      for (let i = 0; i < cadSlots.length; i++) {
-        clearGroup(cadSlots[i]);
-        cadSlots[i].visible = false;
-        if (procGroups[i]) procGroups[i].visible = true;
-      }
-    };
-
-    if (!assignment) {
-      if (slotId === 'control_diorama') clearGroup(this.controlRoom.dioramaAnchor);
-      else if (slotId === 'research_vitrine') clearGroup(this.researchInstitute.vitrineAnchor);
-      else if (slotId === 'plaza_monument') clearGroup(this.plazaAnchor);
-      else if (slotId === 'cooling_tower_override') {
-        for (const ct of this.coolingTowers) {
-          clearGroup(ct.cadSlotGroup);
-          ct.cadSlotGroup.visible = false;
-          ct.proceduralGroup.visible = true;
-          ct.steamAnchor.y = ct.worldPos.y + ct.defaultSteamY;
-        }
-      } else if (slotId === 'turbine_override') {
-        restoreOverrideList(this.turbineHall.turbineCadSlots, this.turbineHall.turbineProceduralGroups);
-      } else if (slotId === 'generator_override') {
-        restoreOverrideList(this.turbineHall.generatorCadSlots, this.turbineHall.generatorProceduralGroups);
-      } else if (slotId === 'transformer_override') {
-        restoreOverrideList(this.turbineHall.transformerCadSlots, this.turbineHall.transformerProceduralGroups);
-      } else if (slotId === 'pump_override') {
-        restoreOverrideList(this.pumpHouse.pumpCadSlots, this.pumpHouse.pumpProceduralGroups);
-      } else if (slotId === 'pylon_override') {
-        restoreOverrideList(
-          this.gridPylons.map((p) => p.cadSlotGroup),
-          this.gridPylons.map((p) => p.proceduralGroup)
-        );
-      } else if (slotId === 'vehicle_override') {
-        for (const va of this.vehicleAnchors) clearGroup(va);
-      } else if (slotId === 'tree_override' && this.treeInstancedMesh && this.treeFallbackGeo && this.treeFallbackMat) {
-        const prevGeo = this.treeInstancedMesh.geometry;
-        const prevMat = this.treeInstancedMesh.material as THREE.Material;
-        this.treeInstancedMesh.geometry = this.treeFallbackGeo;
-        this.treeInstancedMesh.material = this.treeFallbackMat;
-        if (prevGeo !== this.treeFallbackGeo && !prevGeo.userData?.isSharedCache) prevGeo.dispose();
-        if (prevMat !== this.treeFallbackMat) prevMat.dispose();
-      }
-      this.callbacks.onModelSlotStatus(slotId, { loading: false, error: null });
-      return;
-    }
-
-    this.callbacks.onModelSlotStatus(slotId, { loading: true, error: null });
-
-    try {
-      const loaded = await loadAndNormalizeCadModel(assignment, this.textures, !this.isSoftwareGl);
-      if (this.disposed || this.slotLoadToken.get(slotId) !== token) {
-        disposeObject3D(loaded.root);
-        return;
-      }
-
-      const applyToSlots = (cadSlots: THREE.Group[], procGroups: THREE.Group[]) => {
-        cadSlots.forEach((slotGrp, idx) => {
-          clearGroup(slotGrp);
-          slotGrp.add(idx === 0 ? loaded.root : loaded.root.clone());
-          slotGrp.visible = true;
-          if (procGroups[idx]) procGroups[idx].visible = false;
-        });
-      };
-
-      if (slotId === 'control_diorama') {
-        clearGroup(this.controlRoom.dioramaAnchor);
-        this.controlRoom.dioramaAnchor.add(loaded.root);
-      } else if (slotId === 'research_vitrine') {
-        clearGroup(this.researchInstitute.vitrineAnchor);
-        this.researchInstitute.vitrineAnchor.add(loaded.root);
-      } else if (slotId === 'plaza_monument') {
-        clearGroup(this.plazaAnchor);
-        this.plazaAnchor.add(loaded.root);
-      } else if (slotId === 'cooling_tower_override') {
-        this.coolingTowers.forEach((ct, idx) => {
-          clearGroup(ct.cadSlotGroup);
-          ct.cadSlotGroup.add(idx === 0 ? loaded.root : loaded.root.clone());
-          ct.cadSlotGroup.visible = true;
-          ct.proceduralGroup.visible = false;
-          ct.steamAnchor.y = ct.worldPos.y + loaded.sizeMeters.y;
-        });
-      } else if (slotId === 'turbine_override') {
-        applyToSlots(this.turbineHall.turbineCadSlots, this.turbineHall.turbineProceduralGroups);
-      } else if (slotId === 'generator_override') {
-        applyToSlots(this.turbineHall.generatorCadSlots, this.turbineHall.generatorProceduralGroups);
-      } else if (slotId === 'transformer_override') {
-        applyToSlots(this.turbineHall.transformerCadSlots, this.turbineHall.transformerProceduralGroups);
-      } else if (slotId === 'pump_override') {
-        applyToSlots(this.pumpHouse.pumpCadSlots, this.pumpHouse.pumpProceduralGroups);
-      } else if (slotId === 'pylon_override') {
-        applyToSlots(
-          this.gridPylons.map((p) => p.cadSlotGroup),
-          this.gridPylons.map((p) => p.proceduralGroup)
-        );
-      } else if (slotId === 'vehicle_override') {
-        this.vehicleAnchors.forEach((va, idx) => {
-          clearGroup(va);
-          va.add(idx === 0 ? loaded.root : loaded.root.clone());
-        });
-      } else if (slotId === 'tree_override' && this.treeInstancedMesh) {
-        let nextGeo = loaded.firstGeometry;
-        let nextMat = loaded.firstMaterial;
-        if (!nextGeo) {
-          loaded.root.updateMatrixWorld(true);
-          loaded.root.traverse((obj) => {
-            if (!nextGeo && obj instanceof THREE.Mesh) {
-              const slotMeta = MODEL_SLOTS.tree_override;
-              const cloned = obj.geometry.clone();
-              cloned.applyMatrix4(obj.matrixWorld);
-              cloned.computeBoundingBox();
-              const b = cloned.boundingBox!;
-              const sy = Math.max(0.001, b.max.y - b.min.y);
-              const s = (slotMeta.targetHeightMeters * assignment.scaleMultiplier) / sy;
-              cloned.scale(s, s, s);
-              cloned.translate(0, -b.min.y * s, 0);
-              cloned.computeVertexNormals();
-              cloned.computeBoundingSphere();
-              nextGeo = cloned;
-              nextMat = createLowPolyMaterial(
-                assignment.finish === 'original' ? 'forest_green' : assignment.finish,
-                this.textures
-              );
-            }
-          });
-        }
-        if (nextGeo) {
-          const prevGeo = this.treeInstancedMesh.geometry;
-          const prevMat = this.treeInstancedMesh.material as THREE.Material;
-          this.treeInstancedMesh.geometry = nextGeo;
-          this.treeInstancedMesh.material = nextMat ?? createLowPolyMaterial('forest_green', this.textures);
-          this.treeInstancedMesh.computeBoundingSphere();
-          if (prevGeo !== this.treeFallbackGeo && !prevGeo.userData?.isSharedCache) prevGeo.dispose();
-          if (prevMat !== this.treeFallbackMat) prevMat.dispose();
-        }
-        disposeObject3D(loaded.root);
-      }
-
-      this.callbacks.onModelSlotStatus(slotId, {
-        loading: false,
-        error: null,
-        triangleCount: loaded.triangleCount,
-        sizeMeters: loaded.sizeMeters,
-      });
-    } catch (err) {
-      if (this.disposed || this.slotLoadToken.get(slotId) !== token) return;
-      const msg = err instanceof Error ? err.message : 'Modell konnte nicht geladen werden';
-      this.callbacks.onModelSlotStatus(slotId, { loading: false, error: msg });
     }
   }
 
@@ -819,19 +540,19 @@ export class NuclearPlantWorld {
       }
     }
 
-    // Perimeter Low-Poly Pine Forest (single InstancedMesh swappable with pine_tree_lowpoly.stl)
-    const fallbackTreeGeo = new THREE.ConeGeometry(2.3, 8.8, 6);
-    fallbackTreeGeo.translate(0, 4.4, 0);
-    const fallbackTreeMat = new THREE.MeshStandardMaterial({
+    // Perimeter Procedural Pine Forest
+    const treeGeo = new THREE.ConeGeometry(2.3, 8.8, 6);
+    treeGeo.translate(0, 4.4, 0);
+    const treeMat = new THREE.MeshStandardMaterial({
       color: 0x2f5e34,
       roughness: 0.86,
       flatShading: true,
     });
-    this.treeFallbackGeo = fallbackTreeGeo;
-    this.treeFallbackMat = fallbackTreeMat;
+    this.treeGeo = treeGeo;
+    this.treeMat = treeMat;
 
     const treeCount = 84;
-    const trees = new THREE.InstancedMesh(fallbackTreeGeo, fallbackTreeMat, treeCount);
+    const trees = new THREE.InstancedMesh(treeGeo, treeMat, treeCount);
     const tint = new THREE.Color();
 
     for (let i = 0; i < treeCount; i++) {
@@ -883,7 +604,6 @@ export class NuclearPlantWorld {
         vis.group.userData.reactorUid = r.uid;
         this.scene.add(vis.group);
         this.reactorVisuals.set(r.uid, vis);
-        void this.loadReactorCoreStl(r.typeId, vis);
         this.knownReactorStatus.set(r.uid, r.status);
         addedReactor = true;
         colliderNeedsRebuild = true;
@@ -1228,15 +948,13 @@ export class NuclearPlantWorld {
       }
     }
 
-    // 3. Check Research Terminal, 3D-CAD Studio & 3D Switches / Valves
+    // 3. Check Research Terminal & 3D Switches / Valves
     if (obj.userData.controlAction) {
       this.renderer.domElement.style.cursor = 'pointer';
       this.callbacks.onHoverHint(`[E / Klick] ${obj.userData.label}`);
       if (isClick) {
         if (obj.userData.controlAction === 'open_research_terminal') {
           this.callbacks.onOpenResearchTerminal();
-        } else if (obj.userData.controlAction === 'open_model_studio') {
-          this.callbacks.onOpenModelStudio();
         } else {
           this.callbacks.onControlAction(obj.userData.controlAction as string);
         }
@@ -1627,12 +1345,10 @@ export class NuclearPlantWorld {
       }
     }
 
-    // Research server rack LED pulse & CAD turntable inspection rotation
+    // Research server rack LED pulse
     this.researchInstitute.serverLeds.forEach((led, i) => {
       led.emissiveIntensity = Math.sin(elapsedSec * 6 + i * 1.4) > 0 ? 1.8 : 0.4;
     });
-    this.controlRoom.dioramaAnchor.rotation.y += 0.28 * dt;
-    this.researchInstitute.vitrineAnchor.rotation.y += 0.35 * dt;
 
     const blink = Math.sin(elapsedSec * 5) > 0 ? 2.2 : 0.3;
     const critBlink = Math.sin(elapsedSec * 14) > 0 ? 3.2 : 0.2;
@@ -1819,31 +1535,14 @@ export class NuclearPlantWorld {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.cleanupListeners();
-    disposeObject3D(this.controlRoom.dioramaAnchor);
-    disposeObject3D(this.researchInstitute.vitrineAnchor);
-    disposeObject3D(this.plazaAnchor);
-    for (const ct of this.coolingTowers) disposeObject3D(ct.cadSlotGroup);
-    for (const grp of this.turbineHall.turbineCadSlots) disposeObject3D(grp);
-    for (const grp of this.turbineHall.generatorCadSlots) disposeObject3D(grp);
-    for (const grp of this.turbineHall.transformerCadSlots) disposeObject3D(grp);
-    for (const grp of this.pumpHouse.pumpCadSlots) disposeObject3D(grp);
-    for (const py of this.gridPylons) disposeObject3D(py.cadSlotGroup);
-    for (const va of this.vehicleAnchors) disposeObject3D(va);
     this.reactorVisuals.forEach((rv) => {
-      disposeObject3D(rv.coreCadGroup);
       rv.rebuildPostTex.dispose();
     });
     if (this.pipeHandles) {
       for (const d of this.pipeHandles.disposeList) d.dispose();
     }
-    if (this.treeInstancedMesh) {
-      if (!this.treeInstancedMesh.geometry.userData?.isSharedCache) this.treeInstancedMesh.geometry.dispose();
-      const m = this.treeInstancedMesh.material;
-      if (Array.isArray(m)) m.forEach((mat) => mat.dispose());
-      else m.dispose();
-    }
-    this.treeFallbackGeo?.dispose();
-    this.treeFallbackMat?.dispose();
+    this.treeGeo?.dispose();
+    this.treeMat?.dispose();
     this.particles.dispose();
     this.textures.dispose();
     this.renderer.dispose();

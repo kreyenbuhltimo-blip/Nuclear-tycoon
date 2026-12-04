@@ -12,7 +12,6 @@ export interface DebrisPileEntry {
 export interface ReactorVisualHandle {
   group: THREE.Group;
   coreProceduralGroup: THREE.Group;
-  coreCadGroup: THREE.Group;
   beaconLight: THREE.Mesh;
   intactStructureGroup: THREE.Group;
   intactRoofGroup: THREE.Group;
@@ -57,7 +56,6 @@ export interface ControlRoomVisualHandle {
   dialNeedles: Map<GaugeId, THREE.Object3D>;
   dialCovers: Map<GaugeId, THREE.Object3D>;
   warningLamps: THREE.Mesh[];
-  dioramaAnchor: THREE.Group;
   interactables: THREE.Object3D[];
 }
 
@@ -66,7 +64,6 @@ export interface ResearchInstituteHandle {
   screenTex: THREE.CanvasTexture;
   screenCtx: CanvasRenderingContext2D;
   serverLeds: THREE.MeshStandardMaterial[];
-  vitrineAnchor: THREE.Group;
   interactables: THREE.Object3D[];
 }
 
@@ -422,11 +419,9 @@ export function buildReactorBuilding(
   intactStructureGroup.add(coreHost);
 
   const coreGroup = new THREE.Group();
-  const coreCadGroup = new THREE.Group();
-  coreCadGroup.visible = false;
-  coreHost.add(coreGroup, coreCadGroup);
+  coreHost.add(coreGroup);
 
-  // Subtle low-poly Cherenkov glow ring visible under both procedural & STL reactor cores
+  // Subtle low-poly Cherenkov glow ring under procedural reactor core
   const baseGlowRing = new THREE.Mesh(new THREE.RingGeometry(2.3, 3.0, 12), cherenkovMat);
   baseGlowRing.rotation.x = -Math.PI / 2;
   baseGlowRing.position.y = 0.08;
@@ -997,7 +992,6 @@ export function buildReactorBuilding(
   return {
     group,
     coreProceduralGroup: coreGroup,
-    coreCadGroup,
     beaconLight,
     intactStructureGroup,
     intactRoofGroup,
@@ -1028,16 +1022,12 @@ export function buildReactorBuilding(
 
 export function buildCoolingTower(textures: ProceduralTextureSet): {
   group: THREE.Group;
-  proceduralGroup: THREE.Group;
-  cadSlotGroup: THREE.Group;
   waterMat: THREE.MeshStandardMaterial;
   steamAnchor: THREE.Vector3;
 } {
   const group = new THREE.Group();
   const proceduralGroup = new THREE.Group();
-  const cadSlotGroup = new THREE.Group();
-  cadSlotGroup.visible = false;
-  group.add(proceduralGroup, cadSlotGroup);
+  group.add(proceduralGroup);
 
   const concreteMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1096,7 +1086,7 @@ export function buildCoolingTower(textures: ProceduralTextureSet): {
   }
 
   addContactShadow(group, textures.contactShadowMap, 20, 20);
-  return { group, proceduralGroup, cadSlotGroup, waterMat, steamAnchor: new THREE.Vector3(0, 3.2 + height, 0) };
+  return { group, waterMat, steamAnchor: new THREE.Vector3(0, 3.2 + height, 0) };
 }
 
 /**
@@ -1114,28 +1104,16 @@ export function buildTurbineHallAndMachinery(
   group: THREE.Group;
   turbineRotors: THREE.Object3D[];
   turbineModules: THREE.Group[];
-  turbineProceduralGroups: THREE.Group[];
-  turbineCadSlots: THREE.Group[];
   generatorModules: THREE.Group[];
-  generatorProceduralGroups: THREE.Group[];
-  generatorCadSlots: THREE.Group[];
   transformerModules: THREE.Group[];
-  transformerProceduralGroups: THREE.Group[];
-  transformerCadSlots: THREE.Group[];
 } {
   const group = new THREE.Group();
   group.position.copy(worldOrigin);
 
   const turbineRotors: THREE.Object3D[] = [];
   const turbineModules: THREE.Group[] = [];
-  const turbineProceduralGroups: THREE.Group[] = [];
-  const turbineCadSlots: THREE.Group[] = [];
   const generatorModules: THREE.Group[] = [];
-  const generatorProceduralGroups: THREE.Group[] = [];
-  const generatorCadSlots: THREE.Group[] = [];
   const transformerModules: THREE.Group[] = [];
-  const transformerProceduralGroups: THREE.Group[] = [];
-  const transformerCadSlots: THREE.Group[] = [];
 
   const steelMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -1305,9 +1283,7 @@ export function buildTurbineHallAndMachinery(
     turbGroup.position.set(-4.5, 0.25, zRow);
 
     const turbProc = new THREE.Group();
-    const turbCad = new THREE.Group();
-    turbCad.visible = false;
-    turbGroup.add(turbProc, turbCad);
+    turbGroup.add(turbProc);
 
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(8.8, 1.35, 2.1), darkConcreteMat);
     plinth.position.y = 0.68;
@@ -1341,16 +1317,12 @@ export function buildTurbineHallAndMachinery(
 
     turbineRotors.push(rotorGroup);
     turbineModules.push(turbGroup);
-    turbineProceduralGroups.push(turbProc);
-    turbineCadSlots.push(turbCad);
     group.add(turbGroup);
 
     const genGroup = new THREE.Group();
     genGroup.position.set(5.6, 0.25, zRow);
     const genProc = new THREE.Group();
-    const genCad = new THREE.Group();
-    genCad.visible = false;
-    genGroup.add(genProc, genCad);
+    genGroup.add(genProc);
 
     const genBody = new THREE.Mesh(
       new THREE.CylinderGeometry(1.12, 1.12, 4.4, 10),
@@ -1365,25 +1337,19 @@ export function buildTurbineHallAndMachinery(
     genProc.add(exciter);
 
     generatorModules.push(genGroup);
-    generatorProceduralGroups.push(genProc);
-    generatorCadSlots.push(genCad);
     group.add(genGroup);
 
     // Exterior Step-Up Transformer outside East wall (grounded on concrete apron y = 0)
     const txGroup = new THREE.Group();
     txGroup.position.set(17.8, 0, zRow);
     const txProc = new THREE.Group();
-    const txCad = new THREE.Group();
-    txCad.visible = false;
-    txGroup.add(txProc, txCad);
+    txGroup.add(txProc);
 
     const tx = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.6, 2.2), steelMat);
     tx.position.set(0, 1.3, 0);
     txProc.add(tx);
 
     transformerModules.push(txGroup);
-    transformerProceduralGroups.push(txProc);
-    transformerCadSlots.push(txCad);
     group.add(txGroup);
   }
 
@@ -1392,14 +1358,8 @@ export function buildTurbineHallAndMachinery(
     group,
     turbineRotors,
     turbineModules,
-    turbineProceduralGroups,
-    turbineCadSlots,
     generatorModules,
-    generatorProceduralGroups,
-    generatorCadSlots,
     transformerModules,
-    transformerProceduralGroups,
-    transformerCadSlots,
   };
 }
 
@@ -1418,8 +1378,6 @@ export function buildPumpHouse(
   group: THREE.Group;
   flywheels: THREE.Object3D[];
   pumpUnits: THREE.Group[];
-  pumpProceduralGroups: THREE.Group[];
-  pumpCadSlots: THREE.Group[];
   statusLedMats: THREE.MeshStandardMaterial[];
   interactables: THREE.Object3D[];
 } {
@@ -1428,8 +1386,6 @@ export function buildPumpHouse(
 
   const flywheels: THREE.Object3D[] = [];
   const pumpUnits: THREE.Group[] = [];
-  const pumpProceduralGroups: THREE.Group[] = [];
-  const pumpCadSlots: THREE.Group[] = [];
   const statusLedMats: THREE.MeshStandardMaterial[] = [];
   const interactables: THREE.Object3D[] = [];
 
@@ -1504,9 +1460,7 @@ export function buildPumpHouse(
     unit.position.set(px, 0.25, -1.6);
 
     const pumpProc = new THREE.Group();
-    const pumpCad = new THREE.Group();
-    pumpCad.visible = false;
-    unit.add(pumpProc, pumpCad);
+    unit.add(pumpProc);
 
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.45, 2.4), concreteMat);
     plinth.position.y = 0.22;
@@ -1548,8 +1502,6 @@ export function buildPumpHouse(
 
     flywheels.push(flywheel);
     pumpUnits.push(unit);
-    pumpProceduralGroups.push(pumpProc);
-    pumpCadSlots.push(pumpCad);
     group.add(unit);
   }
 
@@ -1574,12 +1526,12 @@ export function buildPumpHouse(
   interactables.push(speedDownBtn);
 
   addContactShadow(group, textures.contactShadowMap, 18, 15);
-  return { group, flywheels, pumpUnits, pumpProceduralGroups, pumpCadSlots, statusLedMats, interactables };
+  return { group, flywheels, pumpUnits, statusLedMats, interactables };
 }
 
 /**
  * Walkable Modern Nuclear Research Institute (29, 0, 14) with automatic glass doors,
- * Cherenkov lab vitrine, supercomputer racks, and interactive Research Terminal.
+ * supercomputer racks, and interactive Research Terminal.
  */
 export function buildResearchInstitute(
   worldOrigin: THREE.Vector3,
@@ -1596,14 +1548,6 @@ export function buildResearchInstitute(
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.6, flatShading: true });
   const steelMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: textures.steelMap, roughness: 0.25, metalness: 0.88, flatShading: true });
   const labFloorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, map: textures.floorGrateMap, roughness: 0.35, metalness: 0.3, flatShading: true });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    roughness: 0.08,
-    metalness: 0.25,
-    transparent: true,
-    opacity: 0.26,
-    depthWrite: false,
-  });
 
   // Walkable cleanroom floor (14m x 12m, top y = 0.25)
   addFloorWithWalkable(group, worldOrigin, floors, 0, 0.25, 0, 14, 0.28, 12, labFloorMat);
@@ -1655,30 +1599,7 @@ export function buildResearchInstitute(
   colliders.push(rDoor.closedCollider);
   doorInteractables.push(...rDoor.handle.interactables);
 
-  // Interactive 3D-CAD & Printables Lab Vitrine (North-East)
   const interactables: THREE.Object3D[] = [];
-  const vitrineBase = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.5, 0.7, 16), steelMat);
-  vitrineBase.position.set(3.8, 0.6, -3.2);
-  vitrineBase.userData.controlAction = 'open_model_studio';
-  vitrineBase.userData.label = '3D-CAD & Printables Studio öffnen';
-  group.add(vitrineBase);
-  interactables.push(vitrineBase);
-
-  const vitrineGlowRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.85, 1.15, 24),
-    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.4, side: THREE.DoubleSide })
-  );
-  vitrineGlowRing.rotation.x = -Math.PI / 2;
-  vitrineGlowRing.position.set(3.8, 0.96, -3.2);
-  group.add(vitrineGlowRing);
-
-  const vitrineAnchor = new THREE.Group();
-  vitrineAnchor.position.set(3.8, 0.96, -3.2);
-  group.add(vitrineAnchor);
-
-  const vitrineGlass = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 2.7, 16, 1, true), glassMat);
-  vitrineGlass.position.set(3.8, 2.32, -3.2);
-  group.add(vitrineGlass);
 
   // Supercomputer Server Racks with Blinking LEDs along North Wall
   const serverLeds: THREE.MeshStandardMaterial[] = [];
@@ -1724,7 +1645,7 @@ export function buildResearchInstitute(
   interactables.push(monitorFrame);
 
   addContactShadow(group, textures.contactShadowMap, 18, 15);
-  return { group, screenTex, screenCtx, serverLeds, vitrineAnchor, interactables };
+  return { group, screenTex, screenCtx, serverLeds, interactables };
 }
 
 /**
@@ -2103,40 +2024,12 @@ export function buildControlRoomBuilding(
   upgSign.rotation.y = -Math.PI / 2;
   group.add(upgSign);
 
-  // West Wall Relay / Telemetry Cabinet & CAD Diorama Pedestal
+  // West Wall Relay / Telemetry Cabinets
   for (let r = 0; r < 3; r++) {
     const cab = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.6, 1.8), deskMat);
     cab.position.set(-8.2, 3.3, -2.0 + r * 2.1);
     group.add(cab);
   }
-
-  // Control Room 3D-CAD / Printables Diorama Inspection Table (South-West corner at xLocal = -5.6, zLocal = +2.6)
-  const dioramaPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.92, 2.0), deskMat);
-  dioramaPlinth.position.set(-5.6, 2.46, 2.6);
-  group.add(dioramaPlinth);
-  colliders.push({
-    minX: worldOrigin.x - 6.65,
-    maxX: worldOrigin.x - 4.55,
-    minZ: worldOrigin.z + 1.55,
-    maxZ: worldOrigin.z + 3.65,
-    minY: 2.0,
-    maxY: 4.5,
-  });
-
-  const dioramaPlaque = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.5, 0.38),
-    new THREE.MeshBasicMaterial({ map: createSignTexture('3D-CAD MODELL', 'PRINTABLES · STL / 3MF', '#f59e0b') })
-  );
-  dioramaPlaque.position.set(-4.58, 2.55, 2.6);
-  dioramaPlaque.rotation.y = Math.PI / 2;
-  dioramaPlaque.userData.controlAction = 'open_model_studio';
-  dioramaPlaque.userData.label = '3D-CAD & Printables Studio öffnen';
-  group.add(dioramaPlaque);
-  interactables.push(dioramaPlaque);
-
-  const dioramaAnchor = new THREE.Group();
-  dioramaAnchor.position.set(-5.6, 2.93, 2.6);
-  group.add(dioramaAnchor);
 
   addContactShadow(group, textures.contactShadowMap, 22, 16);
 
@@ -2156,21 +2049,16 @@ export function buildControlRoomBuilding(
     dialNeedles,
     dialCovers,
     warningLamps,
-    dioramaAnchor,
     interactables,
   };
 }
 
 export function buildGridPylon(textures: ProceduralTextureSet): {
   group: THREE.Group;
-  proceduralGroup: THREE.Group;
-  cadSlotGroup: THREE.Group;
 } {
   const group = new THREE.Group();
   const proceduralGroup = new THREE.Group();
-  const cadSlotGroup = new THREE.Group();
-  cadSlotGroup.visible = false;
-  group.add(proceduralGroup, cadSlotGroup);
+  group.add(proceduralGroup);
 
   const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, map: textures.steelMap, roughness: 0.38, metalness: 0.82, flatShading: true });
   const ceramicMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, flatShading: true });
@@ -2210,5 +2098,5 @@ export function buildGridPylon(textures: ProceduralTextureSet): {
       proceduralGroup.add(ins);
     }
   }
-  return { group, proceduralGroup, cadSlotGroup };
+  return { group };
 }

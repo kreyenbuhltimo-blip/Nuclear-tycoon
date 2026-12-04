@@ -27,42 +27,8 @@ import { TitleOverlay } from './components/TitleOverlay';
 import { HudOverlay } from './components/HudOverlay';
 import { PauseModal } from './components/PauseModal';
 import { ResearchTerminalModal } from './components/ResearchTerminalModal';
-import { ModelStudioModal, type SlotRuntimeStatus } from './components/ModelStudioModal';
-import {
-  DEFAULT_SLOT_ASSIGNMENTS,
-  MODEL_SLOTS,
-  type ModelSlotId,
-  type SlotAssignment,
-} from './three/modelCatalog';
 
 const SAVE_STORAGE_KEY = 'nuclear_reactor_tycoon_3d_save_v1';
-const CAD_SLOTS_STORAGE_KEY = 'nuclear_reactor_tycoon_3d_cad_slots_v2';
-const ALL_MODEL_SLOT_IDS = Object.keys(MODEL_SLOTS) as ModelSlotId[];
-
-function loadSavedCadSlots(): Record<ModelSlotId, SlotAssignment | null> {
-  const result = { ...DEFAULT_SLOT_ASSIGNMENTS };
-  try {
-    const raw = localStorage.getItem(CAD_SLOTS_STORAGE_KEY);
-    if (!raw) return result;
-    const parsed = JSON.parse(raw) as Partial<Record<ModelSlotId, SlotAssignment | null>>;
-    for (const sId of ALL_MODEL_SLOT_IDS) {
-      if (parsed[sId] !== undefined) {
-        result[sId] = parsed[sId] ?? null;
-      }
-    }
-    return result;
-  } catch {
-    return result;
-  }
-}
-
-function createInitialCadSlotStatus(): Record<ModelSlotId, SlotRuntimeStatus> {
-  const status = {} as Record<ModelSlotId, SlotRuntimeStatus>;
-  for (const sId of ALL_MODEL_SLOT_IDS) {
-    status[sId] = { loading: false, error: null };
-  }
-  return status;
-}
 
 function loadSavedSimulation(): SimulationState | null {
   try {
@@ -92,46 +58,18 @@ export default function App() {
   const [pointerLocked, setPointerLocked] = useState(false);
   const [hoverHint, setHoverHint] = useState<string | null>(null);
   const [researchOpen, setResearchOpen] = useState(false);
-  const [modelStudioOpen, setModelStudioOpen] = useState(false);
-  const [cadAssignments, setCadAssignments] = useState<Record<ModelSlotId, SlotAssignment | null>>(() =>
-    loadSavedCadSlots()
-  );
-  const [cadSlotStatus, setCadSlotStatus] = useState<Record<ModelSlotId, SlotRuntimeStatus>>(() =>
-    createInitialCadSlotStatus()
-  );
   const [savedFeedback, setSavedFeedback] = useState(false);
   const [nearbySmokeFactor, setNearbySmokeFactor] = useState(0);
 
   const simRef = useRef<SimulationState>(simState);
   const phaseRef = useRef<GamePhase>(gamePhase);
   const researchOpenRef = useRef<boolean>(researchOpen);
-  const modelStudioOpenRef = useRef<boolean>(modelStudioOpen);
-  const cadAssignmentsRef = useRef<Record<ModelSlotId, SlotAssignment | null>>(cadAssignments);
   const prevMeltdownsRef = useRef<number>(simState.meltdownCount);
   const prevResearchDoneRef = useRef<number>(simState.research.completed.length);
 
   useEffect(() => {
     researchOpenRef.current = researchOpen;
   }, [researchOpen]);
-
-  useEffect(() => {
-    modelStudioOpenRef.current = modelStudioOpen;
-  }, [modelStudioOpen]);
-
-  useEffect(() => {
-    cadAssignmentsRef.current = cadAssignments;
-    try {
-      // Persist non-blob URLs across reloads
-      const persistable = { ...DEFAULT_SLOT_ASSIGNMENTS };
-      for (const sId of ALL_MODEL_SLOT_IDS) {
-        const cur = cadAssignments[sId];
-        persistable[sId] = cur?.url.startsWith('blob:') ? DEFAULT_SLOT_ASSIGNMENTS[sId] : cur;
-      }
-      localStorage.setItem(CAD_SLOTS_STORAGE_KEY, JSON.stringify(persistable));
-    } catch {
-      // ignore quota errors
-    }
-  }, [cadAssignments]);
 
   useEffect(() => {
     simRef.current = simState;
@@ -303,20 +241,7 @@ export default function App() {
           if (document.pointerLockElement) {
             document.exitPointerLock?.();
           }
-          setModelStudioOpen(false);
           setResearchOpen(true);
-        },
-        onOpenModelStudio: () => {
-          audio.unlock();
-          audio.playTouchscreenBeep();
-          if (document.pointerLockElement) {
-            document.exitPointerLock?.();
-          }
-          setResearchOpen(false);
-          setModelStudioOpen(true);
-        },
-        onModelSlotStatus: (slotId, status) => {
-          setCadSlotStatus((prev) => ({ ...prev, [slotId]: status }));
         },
         onDoorToggle: (isOpen) => {
           audio.unlock();
@@ -389,13 +314,6 @@ export default function App() {
     world.setGamePhase(phaseRef.current);
     worldRef.current = world;
 
-    (Object.keys(cadAssignmentsRef.current) as ModelSlotId[]).forEach((slotId) => {
-      const assignment = cadAssignmentsRef.current[slotId];
-      if (assignment) {
-        void world.applySlotAssignment(slotId, assignment);
-      }
-    });
-
     return () => {
       world.dispose();
       audio.dispose();
@@ -451,10 +369,6 @@ export default function App() {
         return;
       }
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (modelStudioOpenRef.current) {
-          setModelStudioOpen(false);
-          return;
-        }
         if (researchOpenRef.current) {
           setResearchOpen(false);
           return;
@@ -569,7 +483,6 @@ export default function App() {
           }}
           onOpenPause={() => {
             setResearchOpen(false);
-            setModelStudioOpen(false);
             setGamePhase('paused');
             audioRef.current?.updateContinuous(0, {
               isPlaying: false,
@@ -583,15 +496,6 @@ export default function App() {
               isRebuilding: false,
             });
           }}
-          onOpenModelStudio={() => {
-            audioRef.current?.unlock();
-            audioRef.current?.playTouchscreenBeep();
-            if (document.pointerLockElement) {
-              document.exitPointerLock?.();
-            }
-            setResearchOpen(false);
-            setModelStudioOpen(true);
-          }}
         />
       )}
 
@@ -604,29 +508,6 @@ export default function App() {
             applySimMutation((prev) => startResearch(prev, techId));
           }}
           onClose={() => setResearchOpen(false)}
-        />
-      )}
-
-      {gamePhase === 'playing' && modelStudioOpen && (
-        <ModelStudioModal
-          assignments={cadAssignments}
-          slotStatus={cadSlotStatus}
-          onAssignSlot={(slotId, assignment) => {
-            audioRef.current?.unlock();
-            audioRef.current?.playPurchaseChime();
-            setCadAssignments((prev) => ({ ...prev, [slotId]: assignment }));
-            void worldRef.current?.applySlotAssignment(slotId, assignment);
-          }}
-          onResetDefaults={() => {
-            audioRef.current?.unlock();
-            audioRef.current?.playTouchscreenBeep();
-            const defaults = { ...DEFAULT_SLOT_ASSIGNMENTS };
-            setCadAssignments(defaults);
-            (Object.keys(defaults) as ModelSlotId[]).forEach((sId) => {
-              void worldRef.current?.applySlotAssignment(sId, defaults[sId]);
-            });
-          }}
-          onClose={() => setModelStudioOpen(false)}
         />
       )}
 

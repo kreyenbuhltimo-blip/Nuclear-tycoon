@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Volume2, VolumeX, Pause, ChevronDown, ChevronUp, Lock, Unlock, FlaskConical, Box, AlertTriangle, Droplets, Hammer } from 'lucide-react';
+import { Volume2, VolumeX, Pause, ChevronDown, ChevronUp, Lock, Unlock, FlaskConical, AlertTriangle, Droplets, Hammer } from 'lucide-react';
 import type {
   CrisisPhase,
   ReactorInstance,
@@ -46,7 +46,6 @@ interface HudOverlayProps {
   onTogglePointerLock: () => void;
   onToggleMute: () => void;
   onOpenPause: () => void;
-  onOpenModelStudio: () => void;
 }
 
 function getCrisisBadgeStyle(phase: CrisisPhase): string {
@@ -79,7 +78,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onTogglePointerLock,
   onToggleMute,
   onOpenPause,
-  onOpenModelStudio,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [gaugesOpen, setGaugesOpen] = useState(false);
@@ -426,14 +424,6 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onOpenModelStudio}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors cursor-pointer whitespace-nowrap bg-[#151c28] hover:bg-[#1e2839] text-amber-300 border-amber-600/50"
-                >
-                  <Box className="w-3.5 h-3.5" />
-                  3D-CAD / Printables
-                </button>
                 <button
                   type="button"
                   onClick={() => setGaugesOpen((o) => !o)}
